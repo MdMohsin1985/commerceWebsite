@@ -1,0 +1,74 @@
+-- Drop tables in reverse dependency order for clean resets during learning
+DROP TABLE IF EXISTS refunds CASCADE;
+DROP TABLE IF EXISTS payments CASCADE;
+DROP TABLE IF EXISTS order_items CASCADE;
+DROP TABLE IF EXISTS orders CASCADE;
+DROP TABLE IF EXISTS products CASCADE;
+
+-- 1. Product Catalog
+CREATE TABLE products (
+    id SERIAL PRIMARY KEY,
+    sku VARCHAR(50) UNIQUE NOT NULL,
+    name VARCHAR(150) NOT NULL,
+    description TEXT,
+    price_paise INTEGER NOT NULL CHECK (price_paise > 0),
+    stock_qty INTEGER NOT NULL CHECK (stock_qty >= 0),
+    image_url TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 2. Customer Orders
+CREATE TABLE orders (
+    id SERIAL PRIMARY KEY,
+    order_number VARCHAR(40) UNIQUE NOT NULL,
+    customer_name VARCHAR(100) NOT NULL,
+    customer_phone VARCHAR(15) NOT NULL, -- Stored as 9198XXXXXXXX for WhatsApp API
+    total_paise INTEGER NOT NULL CHECK (total_paise > 0),
+    status VARCHAR(25) NOT NULL DEFAULT 'CREATED'
+        CHECK (status IN ('CREATED', 'PAID', 'FAILED', 'REFUND_REQUESTED', 'REFUNDED')),
+    razorpay_order_id VARCHAR(100) UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 3. Order Line Items (Snapshot price at time of purchase!)
+CREATE TABLE order_items (
+    id SERIAL PRIMARY KEY,
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_price_paise INTEGER NOT NULL CHECK (unit_price_paise > 0)
+);
+
+-- 4. Payment Attempts & Gateway Audit Log
+CREATE TABLE payments (
+    id SERIAL PRIMARY KEY,
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    razorpay_payment_id VARCHAR(100) UNIQUE,
+    razorpay_signature VARCHAR(255),
+    amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+    status VARCHAR(25) NOT NULL
+        CHECK (status IN ('CAPTURED', 'FAILED')),
+    failure_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 5. Automated & Grievance Refunds
+CREATE TABLE refunds (
+    id SERIAL PRIMARY KEY,
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    payment_id INTEGER NOT NULL REFERENCES payments(id) ON DELETE RESTRICT,
+    razorpay_refund_id VARCHAR(100) UNIQUE,
+    amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+    reason TEXT NOT NULL,
+    status VARCHAR(25) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'PROCESSED', 'FAILED')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Indexes for fast lookups on webhooks, phone numbers, and order history
+CREATE INDEX idx_orders_customer_phone ON orders(customer_phone);
+CREATE INDEX idx_orders_razorpay_order_id ON orders(razorpay_order_id);
+CREATE INDEX idx_payments_order_id ON payments(order_id);
+CREATE INDEX idx_refunds_order_id ON refunds(order_id);
