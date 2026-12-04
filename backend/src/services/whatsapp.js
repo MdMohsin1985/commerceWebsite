@@ -72,3 +72,43 @@ export async function sendOrderConfirmationWhatsApp({ phone, customerName, order
     return { sent: false, error: err.message };
   }
 }
+
+export async function sendRefundConfirmationWhatsApp({ phone, customerName, orderNumber, amountPaise, refundId }) {
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const token = process.env.WHATSAPP_TOKEN;
+
+  if (!phoneNumberId || !token) return { skipped: true };
+
+  const amountInr = (amountPaise / 100).toFixed(2);
+  const url = `https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`;
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: phone,
+        type: 'text',
+        text: {
+          body: `Hi ${customerName}, your refund of ₹${amountInr} for order ${orderNumber} (Ref: ${refundId}) has been initiated.`,
+        },
+      }),
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      console.error('WhatsApp Refund API error:', data);
+      return { sent: false, error: data };
+    }
+
+    console.log(`WhatsApp refund alert sent to ${phone} for ${orderNumber}`);
+    return { sent: true, data };
+  } catch (err) {
+    console.error('WhatsApp refund network error:', err.message);
+    return { sent: false, error: err.message };
+  }
+}

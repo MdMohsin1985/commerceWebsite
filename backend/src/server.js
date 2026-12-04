@@ -10,6 +10,7 @@ import { redis } from './config/redis.js';
 import productRoutes from './routes/products.js';
 import orderRoutes from './routes/orders.js';
 import webhookRoutes from './routes/webhooks.js';
+import uploadRoutes from './routes/upload.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,6 +43,7 @@ app.get('/health', async (req, res) => {
 // Routes
 app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
+app.use('/api/upload', uploadRoutes);
 // Centralized error handler (surfaces PostgreSQL CHECK errors cleanly)
 app.use((err, req, res, next) => {
   console.error('API Error:', err.message);

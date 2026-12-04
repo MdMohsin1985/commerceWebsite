@@ -1,3 +1,4 @@
+import { sendOrderConfirmationWhatsApp, sendRefundConfirmationWhatsApp } from '../services/whatsapp.js';
 import express from 'express';
 import crypto from 'crypto';
 import { pool } from '../config/db.js';
@@ -181,6 +182,261 @@ router.get('/:orderNumber', async (req, res, next) => {
     return res.json({ order: rows[0] });
   } catch (err) {
     next(err);
+  }
+});
+
+// GET /api/orders — Admin list of recent orders (for M6 Admin Dashboard)
+router.get('/', async (req, res, next) => {
+  try {
+    if (req.headers['x-admin-key'] !== process.env.ADMIN_API_KEY) {
+      return res.status(401).json({ error: 'Unauthorized: invalid x-admin-key' });
+    }
+
+    const { rows } = await pool.query(
+      `SELECT id, order_number, customer_name, customer_phone, total_paise, status, razorpay_order_id, created_at
+       FROM orders
+       ORDER BY created_at DESC
+       LIMIT 50;`
+    );
+
+    return res.json({ orders: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/orders/:orderNumber/refund — Process Full Refund & Restore Stock
+router.post('/:orderNumber/refund', async (req, res, next) => {
+  const { reason = 'Customer requested refund', evidence_url = null } = req.body || {};
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    // 1. Lock order row
+    const orderRes = await client.query(
+      `SELECT id, order_number, customer_name, customer_phone, total_paise, status
+       FROM orders
+       WHERE order_number = $1
+       FOR UPDATE;`,
+      [req.params.orderNumber]
+    );
+
+    if (orderRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const order = orderRes.rows[0];
+
+    if (order.status !== 'PAID') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: `Cannot refund order in status "${order.status}". Only PAID orders can be refunded.`,
+      });
+    }
+
+    // 2. Fetch captured payment record
+    const payRes = await client.query(
+      `SELECT id, razorpay_payment_id, amount_paise
+       FROM payments
+       WHERE order_id = $1 AND status = 'CAPTURED'
+       ORDER BY id DESC
+       LIMIT 1;`,
+      [order.id]
+    );
+
+    if (payRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'No captured payment found for this order' });
+    }
+
+    const payment = payRes.rows[0];
+
+    // 3. Call Razorpay Refunds API (for simulated pay_test_ IDs, create a mock refund ID)
+    let razorpayRefundId;
+    if (payment.razorpay_payment_id.startsWith('pay_test_')) {
+      razorpayRefundId = `rfnd_sim_${Date.now()}`;
+    } else {
+      const rzpRefund = await razorpay.payments.refund(payment.razorpay_payment_id, {
+        amount: payment.amount_paise,
+        notes: { order_number: order.order_number, reason },
+      });
+      razorpayRefundId = rzpRefund.id;
+    }
+
+    // 4. Record refund, update order status, and restore inventory
+    const refundInsert = await client.query(
+      `INSERT INTO refunds (order_id, payment_id, razorpay_refund_id, amount_paise, reason, evidence_url, status)
+      VALUES ($1, $2, $3, $4, $5, $6, 'PROCESSED')
+      RETURNING id, razorpay_refund_id, amount_paise, reason, evidence_url, status, created_at;`,
+      [order.id, payment.id, razorpayRefundId, payment.amount_paise, reason, evidence_url]
+    );
+
+    await client.query(
+      `UPDATE orders
+       SET status = 'REFUNDED', updated_at = NOW()
+       WHERE id = $1;`,
+      [order.id]
+    );
+
+    await client.query(
+      `UPDATE products p
+       SET stock_qty = p.stock_qty + oi.quantity
+       FROM order_items oi
+       WHERE oi.order_id = $1 AND p.id = oi.product_id;`,
+      [order.id]
+    );
+
+    await client.query('COMMIT');
+
+    // 5. Invalidate Redis catalog cache so restored stock shows immediately
+    await redis.del(CACHE_KEY);
+
+    // 6. Send WhatsApp refund alert
+    const waResult = await sendRefundConfirmationWhatsApp({
+      phone: order.customer_phone,
+      customerName: order.customer_name,
+      orderNumber: order.order_number,
+      amountPaise: payment.amount_paise,
+      refundId: razorpayRefundId,
+    });
+
+    return res.json({
+      message: 'Refund processed and stock restored',
+      order_number: order.order_number,
+      refund: refundInsert.rows[0],
+      whatsapp: waResult.sent ? 'sent' : 'skipped_or_failed',
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
+// POST /api/orders/verify-payment — Instant Browser Checkout Signature Verification
+router.post('/verify-payment', async (req, res, next) => {
+  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+
+  if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+    return res.status(400).json({ error: 'Missing Razorpay verification fields' });
+  }
+
+  const expectedSignature = crypto
+    .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+    .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+    .digest('hex');
+
+  if (expectedSignature !== razorpay_signature) {
+    return res.status(401).json({ error: 'Invalid payment signature' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const existing = await client.query(
+      `SELECT id FROM payments WHERE razorpay_payment_id = $1;`,
+      [razorpay_payment_id]
+    );
+
+    const orderRes = await client.query(
+      `SELECT id, order_number, customer_name, customer_phone, total_paise, status
+       FROM orders
+       WHERE razorpay_order_id = $1
+       FOR UPDATE;`,
+      [razorpay_order_id]
+    );
+
+    if (orderRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const order = orderRes.rows[0];
+
+    if (existing.rows.length === 0) {
+      await client.query(
+        `INSERT INTO payments (order_id, razorpay_payment_id, razorpay_signature, amount_paise, status)
+         VALUES ($1, $2, $3, $4, 'CAPTURED');`,
+        [order.id, razorpay_payment_id, razorpay_signature, order.total_paise]
+      );
+
+      await client.query(
+        `UPDATE orders SET status = 'PAID', updated_at = NOW() WHERE id = $1;`,
+        [order.id]
+      );
+    }
+
+    await client.query('COMMIT');
+
+    if (existing.rows.length === 0) {
+      await sendOrderConfirmationWhatsApp({
+        phone: order.customer_phone,
+        customerName: order.customer_name,
+        orderNumber: order.order_number,
+        amountPaise: order.total_paise,
+      });
+    }
+
+    return res.json({ status: 'PAID', order_number: order.order_number });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
+// POST /api/orders/:orderNumber/cancel — Release stock for abandoned CREATED orders
+router.post('/:orderNumber/cancel', async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const orderRes = await client.query(
+      `SELECT id, order_number, status
+       FROM orders
+       WHERE order_number = $1
+       FOR UPDATE;`,
+      [req.params.orderNumber]
+    );
+
+    if (orderRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Order not found' });
+    }
+
+    const order = orderRes.rows[0];
+    if (order.status !== 'CREATED') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: `Cannot cancel order in "${order.status}" status` });
+    }
+
+    await client.query(
+      `UPDATE orders SET status = 'FAILED', updated_at = NOW() WHERE id = $1;`,
+      [order.id]
+    );
+
+    await client.query(
+      `UPDATE products p
+       SET stock_qty = p.stock_qty + oi.quantity
+       FROM order_items oi
+       WHERE oi.order_id = $1 AND p.id = oi.product_id;`,
+      [order.id]
+    );
+
+    await client.query('COMMIT');
+    await redis.del(CACHE_KEY);
+
+    return res.json({ status: 'CANCELLED', order_number: order.order_number });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    next(err);
+  } finally {
+    client.release();
   }
 });
 
