@@ -1,20 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import AdminDashboard from './components/AdminDashboard.jsx';
+import { formatINR, formatIST } from './utils/format.js';
 import './App.css';
 
 const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
 
-const formatINR = (paise) => `₹${(paise / 100).toFixed(2)}`;
-const formatIST = (iso) =>
-  new Date(iso).toLocaleString('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  });
-
 export default function App() {
   const [tab, setTab] = useState('store'); // 'store' | 'track' | 'admin'
   const [products, setProducts] = useState([]);
-  const [cacheInfo, setCacheInfo] = useState('');
   const [cart, setCart] = useState({});
   const [customerName, setCustomerName] = useState('Mohsin');
   const [customerPhone, setCustomerPhone] = useState('918825508918');
@@ -30,18 +23,54 @@ export default function App() {
 
   // Admin state
   const [adminKey, setAdminKey] = useState('poc_admin_secret_2026');
-  const [adminOrders, setAdminOrders] = useState([]);
-  const [stockEdits, setStockEdits] = useState({});
-
-  const loadProducts = async () => {
-    const res = await fetch(`${API}/api/products`);
-    const data = await res.json();
-    setProducts(data.products || []);
-    setCacheInfo(`Source: ${data.source?.toUpperCase()} (${data.latency_ms} ms)`);
-  };
+  const [darkMode, setDarkMode] = useState(() => {
+    try {
+      return localStorage.getItem('theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
-    loadProducts();
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem('theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  }, [darkMode]);
+
+  const loadProducts = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/api/products`);
+      const data = await res.json();
+      setProducts(data.products || []);
+    } catch (err) {
+      setBanner({ type: 'error', text: `Failed to load catalog: ${err.message}` });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!banner) return;
+    const timer = setTimeout(() => setBanner(null), 3000);
+    return () => clearTimeout(timer);
+  }, [banner]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API}/api/products`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        setProducts(data.products || []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setBanner({ type: 'error', text: `Failed to load catalog: ${err.message}` });
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const updateCartQty = (productId, delta, maxStock) => {
@@ -277,66 +306,98 @@ export default function App() {
     }
   };
 
-  const loadAdminOrders = async () => {
-    setBusy(true);
-    try {
-      const res = await fetch(`${API}/api/orders`, {
-        headers: { 'x-admin-key': adminKey },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Unauthorized');
-      setAdminOrders(data.orders || []);
-    } catch (err) {
-      setBanner({ type: 'error', text: err.message });
-    } finally {
-      setBusy(false);
-    }
+  const switchTab = (nextTab) => {
+    setBanner(null);
+    setTab(nextTab);
   };
 
-  const handleStockUpdate = async (productId) => {
-    const newQty = Number(stockEdits[productId]);
-    if (!Number.isInteger(newQty) || newQty < 0) return;
-    const res = await fetch(`${API}/api/products/${productId}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-key': adminKey,
-      },
-      body: JSON.stringify({ stock_qty: newQty }),
-    });
-    if (res.ok) {
-      setBanner({ type: 'success', text: `Product #${productId} stock updated to ${newQty} & Redis cache busted.` });
-      await loadProducts();
-    }
+  const openOrderInRefundTab = (orderNumber) => {
+    setBanner(null);
+    setLookupOrderNum(orderNumber);
+    setTab('track');
+    fetchOrderDetails(orderNumber);
   };
 
   return (
     <div className="container">
       <header className="topbar">
         <div>
-          <h1>₹1 Full-Stack Commerce PoC</h1>
-          <small className="badge">{cacheInfo}</small>
+          <h1>Fitness products for Healthy & well built body</h1>
         </div>
         <nav className="tabs">
-          <button className={tab === 'store' ? 'active' : ''} onClick={() => setTab('store')}>
+          <button className={tab === 'store' ? 'active' : ''} onClick={() => switchTab('store')}>
             Storefront ({cartItems.reduce((a, b) => a + b.quantity, 0)})
           </button>
-          <button className={tab === 'track' ? 'active' : ''} onClick={() => setTab('track')}>
+          <button className={tab === 'track' ? 'active' : ''} onClick={() => switchTab('track')}>
             Track & Refund
           </button>
           <button
             className={tab === 'admin' ? 'active' : ''}
-            onClick={() => {
-              setTab('admin');
-              loadAdminOrders();
-            }}
+            onClick={() => switchTab('admin')}
           >
             Admin Dashboard
+          </button>
+          <button
+            type="button"
+            className="theme-toggle-btn"
+            aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            onClick={() => setDarkMode((prev) => !prev)}
+          >
+            {darkMode ? (
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2" />
+                <path d="M12 20v2" />
+                <path d="m4.93 4.93 1.41 1.41" />
+                <path d="m17.66 17.66 1.41 1.41" />
+                <path d="M2 12h2" />
+                <path d="M20 12h2" />
+                <path d="m6.34 17.66-1.41 1.41" />
+                <path d="m19.07 4.93-1.41 1.41" />
+              </svg>
+            ) : (
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+            )}
           </button>
         </nav>
       </header>
 
-      {banner && <div className={`banner ${banner.type}`}>{banner.text}</div>}
+      {banner && (
+        <div className={`banner ${banner.type}`} role="status" aria-live="polite">
+          <span className="banner-text">{banner.text}</span>
+          <button
+            type="button"
+            className="banner-close"
+            aria-label="Dismiss message"
+            onClick={() => setBanner(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {tab === 'store' && (
         <div className="layout">
@@ -571,78 +632,14 @@ export default function App() {
       )}
 
       {tab === 'admin' && (
-        <section className="panel">
-          <h2>Admin Inventory & Orders</h2>
-          <div className="search-row">
-            <input
-              type="password"
-              value={adminKey}
-              onChange={(e) => setAdminKey(e.target.value)}
-              placeholder="x-admin-key"
-            />
-            <button onClick={loadAdminOrders}>Refresh Orders</button>
-          </div>
-
-          <h3>Manage Stock (Busts Redis Cache)</h3>
-          <table>
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Product</th>
-                <th>Current Stock</th>
-                <th>New Stock</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {products.map((p) => (
-                <tr key={p.id}>
-                  <td>{p.id}</td>
-                  <td>{p.name}</td>
-                  <td>{p.stock_qty}</td>
-                  <td>
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder={String(p.stock_qty)}
-                      value={stockEdits[p.id] ?? ''}
-                      onChange={(e) => setStockEdits({ ...stockEdits, [p.id]: e.target.value })}
-                    />
-                  </td>
-                  <td>
-                    <button onClick={() => handleStockUpdate(p.id)}>Update</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <h3>Recent Orders</h3>
-          <table>
-            <thead>
-              <tr>
-                <th>Order #</th>
-                <th>Customer</th>
-                <th>Amount</th>
-                <th>Status</th>
-                <th>Created (IST)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {adminOrders.map((o) => (
-                <tr key={o.id}>
-                  <td>{o.order_number}</td>
-                  <td>{o.customer_name}</td>
-                  <td>{formatINR(o.total_paise)}</td>
-                  <td>
-                    <span className={`status ${o.status}`}>{o.status}</span>
-                  </td>
-                  <td>{formatIST(o.created_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
+        <AdminDashboard
+          apiBase={API}
+          adminKey={adminKey}
+          setAdminKey={setAdminKey}
+          onProductsChanged={loadProducts}
+          onOpenOrderInRefund={openOrderInRefundTab}
+          setBanner={setBanner}
+        />
       )}
     </div>
   );

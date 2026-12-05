@@ -2,19 +2,11 @@ import { sendOrderConfirmationWhatsApp, sendRefundConfirmationWhatsApp } from '.
 import express from 'express';
 import crypto from 'crypto';
 import { pool } from '../config/db.js';
-import { redis } from '../config/redis.js';
+import { invalidateCatalogCache } from '../config/cache.js';
 import { razorpay } from '../config/razorpay.js';
+import { requireAdmin } from '../middleware/adminAuth.js';
 
 const router = express.Router();
-const CACHE_KEY = 'catalog:products:active';
-
-async function invalidateCatalogCache() {
-  try {
-    await redis.del(CACHE_KEY);
-  } catch (err) {
-    console.warn('Redis cache invalidation skipped:', err.message);
-  }
-}
 
 function mergeOrderItems(items) {
   const byProduct = new Map();
@@ -323,18 +315,41 @@ router.get('/:orderNumber', async (req, res, next) => {
   }
 });
 
-// GET /api/orders — Admin list of recent orders (for M6 Admin Dashboard)
-router.get('/', async (req, res, next) => {
+// GET /api/orders — Admin list of recent orders with optional status & search filters
+router.get('/', requireAdmin, async (req, res, next) => {
   try {
-    if (req.headers['x-admin-key'] !== process.env.ADMIN_API_KEY) {
-      return res.status(401).json({ error: 'Unauthorized: invalid x-admin-key' });
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+    const conditions = [];
+    const params = [];
+
+    if (statusFilter && statusFilter !== 'ALL') {
+      params.push(statusFilter);
+      conditions.push(`o.status = $${params.length}`);
     }
 
+    if (search) {
+      params.push(`%${search}%`);
+      conditions.push(
+        `(o.order_number ILIKE $${params.length} OR o.customer_name ILIKE $${params.length} OR o.customer_phone ILIKE $${params.length})`
+      );
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
     const { rows } = await pool.query(
-      `SELECT id, order_number, customer_name, customer_phone, total_paise, status, razorpay_order_id, created_at
-       FROM orders
-       ORDER BY created_at DESC
-       LIMIT 50;`
+      `SELECT o.id, o.order_number, o.customer_name, o.customer_phone, o.total_paise,
+              o.status, o.razorpay_order_id, o.created_at,
+              COALESCE(SUM(r.amount_paise) FILTER (WHERE r.status = 'PROCESSED'), 0)::INTEGER AS refunded_paise,
+              COUNT(DISTINCT r.id) FILTER (WHERE r.status = 'PROCESSED')::INTEGER AS refund_count
+       FROM orders o
+       LEFT JOIN refunds r ON r.order_id = o.id
+       ${whereClause}
+       GROUP BY o.id
+       ORDER BY o.created_at DESC
+       LIMIT 50;`,
+      params
     );
 
     return res.json({ orders: rows });
