@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import AdminDashboard from './components/AdminDashboard.jsx';
+import AuthPage from './components/AuthPage.jsx';
 import { formatINR, formatIST } from './utils/format.js';
 import './App.css';
 
@@ -11,7 +12,14 @@ export default function App() {
   const [cart, setCart] = useState({});
   const [customerName, setCustomerName] = useState('Mohsin');
   const [customerPhone, setCustomerPhone] = useState('918825508918');
-  const [banner, setBanner] = useState(null);
+  const [banner, setBannerState] = useState(null);
+  const [bannerId, setBannerId] = useState(0);
+  const setBanner = useCallback((next) => {
+    setBannerState(next);
+    if (next) {
+      setBannerId((id) => id + 1);
+    }
+  }, []);
   const [busy, setBusy] = useState(false);
 
   // Order Tracker & Photo Refund state
@@ -20,6 +28,17 @@ export default function App() {
   const [refundSelection, setRefundSelection] = useState({});
   const [refundReason, setRefundReason] = useState('Testing instant PoC refund');
   const [proofFile, setProofFile] = useState(null);
+
+  // Auth state
+  const [authToken, setAuthToken] = useState(() => {
+    try {
+      return localStorage.getItem('auth_token') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [currentUser, setCurrentUser] = useState(null);
+  const [myOrders, setMyOrders] = useState([]);
 
   // Admin state
   const [adminKey, setAdminKey] = useState('poc_admin_secret_2026');
@@ -48,13 +67,13 @@ export default function App() {
     } catch (err) {
       setBanner({ type: 'error', text: `Failed to load catalog: ${err.message}` });
     }
-  }, []);
+  }, [setBanner]);
 
   useEffect(() => {
     if (!banner) return;
     const timer = setTimeout(() => setBanner(null), 3000);
     return () => clearTimeout(timer);
-  }, [banner]);
+  }, [banner, setBanner]);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,7 +90,58 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [setBanner]);
+
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+    fetch(`${API}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('Session expired');
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setCurrentUser(data.user);
+        setCustomerName(data.user.name);
+        if (data.user.phone) setCustomerPhone(data.user.phone);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAuthToken('');
+        setCurrentUser(null);
+        try {
+          localStorage.removeItem('auth_token');
+        } catch {
+          // Ignore storage errors
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
+
+  useEffect(() => {
+    if (tab !== 'track' || !currentUser || !authToken) return;
+    let cancelled = false;
+    fetch(`${API}/api/orders/my`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setMyOrders(data.orders || []);
+        }
+      })
+      .catch(() => {
+        // Non-fatal helper list
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, currentUser, authToken]);
 
   const updateCartQty = (productId, delta, maxStock) => {
     setCart((prev) => {
@@ -101,9 +171,13 @@ export default function App() {
     setBanner(null);
 
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
       const res = await fetch(`${API}/api/orders/create`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           customer_name: customerName,
           customer_phone: customerPhone,
@@ -306,6 +380,33 @@ export default function App() {
     }
   };
 
+  const handleAuthSuccess = (user, token, message) => {
+    setAuthToken(token);
+    setCurrentUser(user);
+    setCustomerName(user.name);
+    if (user.phone) setCustomerPhone(user.phone);
+    try {
+      localStorage.setItem('auth_token', token);
+    } catch {
+      // Ignore storage errors
+    }
+    setBanner({ type: 'success', text: message || `Welcome, ${user.name}!` });
+    setTab('store');
+  };
+
+  const handleLogout = () => {
+    setAuthToken('');
+    setCurrentUser(null);
+    setMyOrders([]);
+    try {
+      localStorage.removeItem('auth_token');
+    } catch {
+      // Ignore storage errors
+    }
+    setBanner({ type: 'warn', text: 'Logged out.' });
+    if (tab === 'auth') setTab('store');
+  };
+
   const switchTab = (nextTab) => {
     setBanner(null);
     setTab(nextTab);
@@ -337,6 +438,23 @@ export default function App() {
           >
             Admin Dashboard
           </button>
+          {currentUser ? (
+            <>
+              <span className="user-pill" title={currentUser.email}>
+                Hi, {currentUser.name.split(' ')[0]}
+              </span>
+              <button type="button" onClick={handleLogout}>
+                Logout
+              </button>
+            </>
+          ) : (
+            <button
+              className={tab === 'auth' ? 'active' : ''}
+              onClick={() => switchTab('auth')}
+            >
+              Login / Sign Up
+            </button>
+          )}
           <button
             type="button"
             className="theme-toggle-btn"
@@ -386,7 +504,7 @@ export default function App() {
       </header>
 
       {banner && (
-        <div className={`banner ${banner.type}`} role="status" aria-live="polite">
+        <div key={bannerId} className={`banner ${banner.type}`} role="status" aria-live="polite">
           <span className="banner-text">{banner.text}</span>
           <button
             type="button"
@@ -472,6 +590,27 @@ export default function App() {
               Lookup Order
             </button>
           </div>
+
+          {currentUser && myOrders.length > 0 && (
+            <div className="my-orders-bar">
+              <span className="refund-item-meta">Your recent orders:</span>
+              <div className="my-orders-chips">
+                {myOrders.map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    className="small-btn"
+                    onClick={() => {
+                      setLookupOrderNum(o.order_number);
+                      fetchOrderDetails(o.order_number);
+                    }}
+                  >
+                    {o.order_number} · {formatINR(o.total_paise)} ({o.status})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {trackedOrder && (
             <div className="order-card">
@@ -629,6 +768,14 @@ export default function App() {
             </div>
           )}
         </section>
+      )}
+
+      {tab === 'auth' && (
+        <AuthPage
+          apiBase={API}
+          onAuthSuccess={handleAuthSuccess}
+          setBanner={setBanner}
+        />
       )}
 
       {tab === 'admin' && (

@@ -1,9 +1,35 @@
 -- Drop tables in reverse dependency order for clean resets during learning
+DROP TABLE IF EXISTS refund_items CASCADE;
 DROP TABLE IF EXISTS refunds CASCADE;
 DROP TABLE IF EXISTS payments CASCADE;
 DROP TABLE IF EXISTS order_items CASCADE;
 DROP TABLE IF EXISTS orders CASCADE;
+DROP TABLE IF EXISTS password_reset_tokens CASCADE;
+DROP TABLE IF EXISTS users CASCADE;
 DROP TABLE IF EXISTS products CASCADE;
+
+-- 0. Customers & Accounts
+CREATE TABLE users (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    phone VARCHAR(15),
+    password_hash TEXT NOT NULL,
+    role VARCHAR(20) NOT NULL DEFAULT 'CUSTOMER'
+        CHECK (role IN ('CUSTOMER', 'ADMIN')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 0b. Single-use Password Reset Tokens (SHA-256 hashed)
+CREATE TABLE password_reset_tokens (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash VARCHAR(64) UNIQUE NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- 1. Product Catalog
 CREATE TABLE products (
@@ -23,6 +49,7 @@ CREATE TABLE products (
 CREATE TABLE orders (
     id SERIAL PRIMARY KEY,
     order_number VARCHAR(40) UNIQUE NOT NULL,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     customer_name VARCHAR(100) NOT NULL,
     customer_phone VARCHAR(15) NOT NULL, -- Stored as 9198XXXXXXXX for WhatsApp API
     total_paise INTEGER NOT NULL CHECK (total_paise > 0),
@@ -80,6 +107,9 @@ CREATE TABLE refund_items (
 );
 
 -- Indexes for fast lookups on webhooks, phone numbers, and order history
+CREATE INDEX idx_users_email ON users(email);
+CREATE INDEX idx_password_reset_tokens_user_id ON password_reset_tokens(user_id);
+CREATE INDEX idx_orders_user_id ON orders(user_id);
 CREATE INDEX idx_orders_customer_phone ON orders(customer_phone);
 CREATE INDEX idx_orders_razorpay_order_id ON orders(razorpay_order_id);
 CREATE INDEX idx_payments_order_id ON payments(order_id);

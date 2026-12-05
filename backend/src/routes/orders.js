@@ -5,6 +5,7 @@ import { pool } from '../config/db.js';
 import { invalidateCatalogCache } from '../config/cache.js';
 import { razorpay } from '../config/razorpay.js';
 import { requireAdmin } from '../middleware/adminAuth.js';
+import { optionalAuth, requireAuth } from '../middleware/userAuth.js';
 
 const router = express.Router();
 
@@ -97,7 +98,7 @@ function resolveRefundSelections(requestedItems, orderItems) {
 }
 
 // POST /api/orders/create — Concurrency-Safe Checkout
-router.post('/create', async (req, res, next) => {
+router.post('/create', optionalAuth, async (req, res, next) => {
   const { customer_name, customer_phone, items } = req.body;
 
   if (!customer_name || !customer_phone || !Array.isArray(items) || items.length === 0) {
@@ -176,10 +177,10 @@ router.post('/create', async (req, res, next) => {
     const orderNumber = `ORD-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
     const orderInsert = await client.query(
-      `INSERT INTO orders (order_number, customer_name, customer_phone, total_paise, status)
-       VALUES ($1, $2, $3, $4, 'CREATED')
+      `INSERT INTO orders (order_number, user_id, customer_name, customer_phone, total_paise, status)
+       VALUES ($1, $2, $3, $4, $5, 'CREATED')
        RETURNING id, order_number, total_paise, status, created_at;`,
-      [orderNumber, customer_name.trim(), normalizedPhone, totalPaise]
+      [orderNumber, req.user?.sub ?? null, customer_name.trim(), normalizedPhone, totalPaise]
     );
     const order = orderInsert.rows[0];
 
@@ -233,6 +234,23 @@ router.post('/create', async (req, res, next) => {
     next(err);
   } finally {
     client.release();
+  }
+});
+
+// GET /api/orders/my — Signed-in user's recent orders
+router.get('/my', requireAuth, async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, order_number, total_paise, status, created_at
+       FROM orders
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 25;`,
+      [req.user.sub]
+    );
+    return res.json({ orders: rows });
+  } catch (err) {
+    next(err);
   }
 });
 
