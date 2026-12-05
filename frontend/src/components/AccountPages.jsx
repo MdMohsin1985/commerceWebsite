@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatINR, formatIST } from '../utils/format.js';
+import { downloadOrderInvoice, formatINR, formatIST } from '../utils/format.js';
 
 export function ProfileView({ apiBase, authToken, currentUser, onUserUpdated, setBanner }) {
   const [name, setName] = useState(currentUser.name || '');
@@ -219,6 +219,7 @@ export function OrdersView({
   setBanner,
   initialSubTab = 'orders',
   initialOrderNumber = '',
+  lastPurchasedOrder = '',
 }) {
   const [subTab, setSubTab] = useState(initialSubTab); // 'orders' | 'return' | 'refunds'
   const [lookupOrderNum, setLookupOrderNum] = useState(initialOrderNumber);
@@ -409,6 +410,18 @@ export function OrdersView({
     }
   };
 
+  const handleDownloadInvoice = async (orderNumber) => {
+    setBusy(true);
+    try {
+      await downloadOrderInvoice(apiBase, orderNumber);
+      setBanner({ type: 'success', text: `Downloaded invoice-${orderNumber}.pdf` });
+    } catch (err) {
+      setBanner({ type: 'error', text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="panel">
       <div className="admin-header">
@@ -417,6 +430,23 @@ export function OrdersView({
           Refresh
         </button>
       </div>
+
+      {lastPurchasedOrder && (
+        <div className="purchase-confirm-card">
+          <div>
+            <strong>Purchase Successful!</strong> Order <strong>{lastPurchasedOrder}</strong> is
+            confirmed.
+          </div>
+          <button
+            type="button"
+            className="small-btn invoice-btn"
+            disabled={busy}
+            onClick={() => handleDownloadInvoice(lastPurchasedOrder)}
+          >
+            Download Invoice (PDF)
+          </button>
+        </div>
+      )}
 
       <div className="admin-section-tabs" role="tablist" aria-label="Orders sections">
         <button
@@ -490,9 +520,21 @@ export function OrdersView({
                       </li>
                     ))}
                   </ul>
-                  {isActionable && (
-                    <div className="account-actions-row">
-                      {o.within_return_window ? (
+                  <div className="account-actions-row">
+                    {(o.status === 'PAID' ||
+                      o.status === 'PARTIALLY_REFUNDED' ||
+                      o.status === 'REFUNDED') && (
+                      <button
+                        type="button"
+                        className="small-btn invoice-btn"
+                        disabled={busy}
+                        onClick={() => handleDownloadInvoice(o.order_number)}
+                      >
+                        Download Invoice (PDF)
+                      </button>
+                    )}
+                    {isActionable &&
+                      (o.within_return_window ? (
                         <button
                           type="button"
                           className="small-btn"
@@ -504,9 +546,8 @@ export function OrdersView({
                         <span className="window-expired-note">
                           Purchased {o.days_since_purchase} days ago — 10-day return/cancel window expired
                         </span>
-                      )}
-                    </div>
-                  )}
+                      ))}
+                  </div>
                 </div>
               );
             })

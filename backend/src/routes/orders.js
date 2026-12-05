@@ -1,4 +1,5 @@
 import { sendOrderConfirmationWhatsApp, sendRefundConfirmationWhatsApp } from '../services/whatsapp.js';
+import { buildInvoicePdfBuffer } from '../services/invoice.js';
 import express from 'express';
 import crypto from 'crypto';
 import { pool } from '../config/db.js';
@@ -334,6 +335,51 @@ router.get('/my', requireAuth, async (req, res, next) => {
   try {
     const orders = await fetchOrdersWithDetails('o.user_id = $1', [req.user.sub], 25);
     return res.json({ orders });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/orders/:orderNumber/invoice — Downloadable PDF Invoice
+router.get('/:orderNumber/invoice', async (req, res, next) => {
+  try {
+    const orders = await fetchOrdersWithDetails('o.order_number = $1', [req.params.orderNumber], 1);
+    if (orders.length === 0) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    const order = orders[0];
+
+    const [payRes, userRes] = await Promise.all([
+      pool.query(
+        `SELECT razorpay_payment_id, created_at
+         FROM payments
+         WHERE order_id = $1 AND status = 'CAPTURED'
+         ORDER BY id DESC
+         LIMIT 1;`,
+        [order.id]
+      ),
+      pool.query(
+        `SELECT u.email, u.address_line1, u.address_line2, u.city, u.state, u.postal_code, u.country
+         FROM orders o
+         JOIN users u ON u.id = o.user_id
+         WHERE o.id = $1;`,
+        [order.id]
+      ),
+    ]);
+
+    const pdfBuffer = await buildInvoicePdfBuffer({
+      order,
+      payment: payRes.rows[0] || null,
+      customerAccount: userRes.rows[0] || null,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="invoice-${order.order_number}.pdf"`
+    );
+    res.setHeader('Content-Length', pdfBuffer.length);
+    return res.send(pdfBuffer);
   } catch (err) {
     next(err);
   }

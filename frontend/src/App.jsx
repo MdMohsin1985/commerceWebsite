@@ -8,7 +8,7 @@ import {
 } from './components/AccountPages.jsx';
 import AdminDashboard from './components/AdminDashboard.jsx';
 import AuthPage from './components/AuthPage.jsx';
-import { formatINR, formatIST } from './utils/format.js';
+import { downloadOrderInvoice, formatINR, formatIST } from './utils/format.js';
 import './App.css';
 
 const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
@@ -17,6 +17,10 @@ const ADMIN_EMAIL = 'mohsinsang@gmail.com';
 export default function App() {
   const [tab, setTab] = useState('store'); // 'store' | 'track' | 'admin'
   const [products, setProducts] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [priceSort, setPriceSort] = useState('default'); // 'default' | 'low-to-high' | 'high-to-low'
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [lastPurchasedOrder, setLastPurchasedOrder] = useState('');
   const [cart, setCart] = useState({});
   const [customerName, setCustomerName] = useState('Mohsin');
   const [customerPhone, setCustomerPhone] = useState('918825508918');
@@ -257,6 +261,7 @@ export default function App() {
           const verifyData = await verifyRes.json();
           if (verifyRes.ok) {
             setCart({});
+            setLastPurchasedOrder(verifyData.order_number);
             setLookupOrderNum(data.order.order_number);
             setBanner({
               type: 'success',
@@ -461,6 +466,7 @@ export default function App() {
     setCurrentUser(null);
     setMyOrders([]);
     setCart({});
+    setLastPurchasedOrder('');
     setLookupOrderNum('');
     setTrackedOrder(null);
     setRefundSelection({});
@@ -493,6 +499,40 @@ export default function App() {
       setTab('track');
       fetchOrderDetails(orderNumber);
     }
+  };
+
+  const handleDownloadInvoice = async (orderNumber) => {
+    setBusy(true);
+    try {
+      await downloadOrderInvoice(API, orderNumber);
+      setBanner({ type: 'success', text: `Downloaded invoice-${orderNumber}.pdf` });
+    } catch (err) {
+      setBanner({ type: 'error', text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const filteredProducts = products
+    .filter((p) => {
+      if (inStockOnly && p.stock_qty <= 0) return false;
+      if (normalizedSearch && !p.name.toLowerCase().includes(normalizedSearch)) return false;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      if (priceSort === 'low-to-high') return a.price_paise - b.price_paise;
+      if (priceSort === 'high-to-low') return b.price_paise - a.price_paise;
+      return 0;
+    });
+
+  const hasActiveFilters = Boolean(normalizedSearch || priceSort !== 'default' || inStockOnly);
+
+  const resetStorefrontFilters = () => {
+    setSearchQuery('');
+    setPriceSort('default');
+    setInStockOnly(false);
   };
 
   return (
@@ -669,41 +709,140 @@ export default function App() {
       )}
 
       {tab === 'store' && (
-        <div className="layout">
-          <section className="grid">
-            {products.map((p) => {
-              const qty = cart[p.id] || 0;
-              const soldOut = p.stock_qty === 0;
-              return (
-                <div key={p.id} className="card">
-                  <img src={p.image_url} alt={p.name} />
-                  <div className="card-body">
-                    <span className="sku">{p.sku}</span>
-                    <h3>{p.name}</h3>
-                    <p>{p.description}</p>
-                    <div className="meta">
-                      <strong>{formatINR(p.price_paise)}</strong>
-                      <span className={soldOut ? 'out' : 'in'}>
-                        {soldOut ? 'Out of Stock' : `${p.stock_qty} in stock`}
-                      </span>
+        <div className="storefront-layout">
+          <aside className="filter-pane" aria-label="Product filters">
+            <div className="admin-header">
+              <h3>Filters</h3>
+              {hasActiveFilters && (
+                <button type="button" className="link-btn" onClick={resetStorefrontFilters}>
+                  Reset
+                </button>
+              )}
+            </div>
+
+            <div className="filter-group">
+              <div className="filter-group-title">Sort by Price</div>
+              <label className="filter-option">
+                <input
+                  type="radio"
+                  name="priceSort"
+                  checked={priceSort === 'default'}
+                  onChange={() => setPriceSort('default')}
+                />
+                <span>Featured Order</span>
+              </label>
+              <label className="filter-option">
+                <input
+                  type="radio"
+                  name="priceSort"
+                  checked={priceSort === 'low-to-high'}
+                  onChange={() => setPriceSort('low-to-high')}
+                />
+                <span>Price: Low to High</span>
+              </label>
+              <label className="filter-option">
+                <input
+                  type="radio"
+                  name="priceSort"
+                  checked={priceSort === 'high-to-low'}
+                  onChange={() => setPriceSort('high-to-low')}
+                />
+                <span>Price: High to Low</span>
+              </label>
+            </div>
+
+            <div className="filter-group">
+              <div className="filter-group-title">Availability</div>
+              <label className="filter-option">
+                <input
+                  type="checkbox"
+                  checked={inStockOnly}
+                  onChange={(e) => setInStockOnly(e.target.checked)}
+                />
+                <span>In stock only</span>
+              </label>
+            </div>
+          </aside>
+
+          <div className="catalog-column">
+            <div className="product-search-bar">
+              <input
+                type="search"
+                aria-label="Search products by name"
+                placeholder="Search products by name..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="small-btn"
+                  onClick={() => setSearchQuery('')}
+                >
+                  Clear
+                </button>
+              )}
+              <span className="refund-item-meta">
+                {filteredProducts.length} of {products.length}
+              </span>
+            </div>
+
+            {filteredProducts.length === 0 ? (
+              <div className="panel">
+                <p className="refund-item-meta">
+                  No products match your search{hasActiveFilters ? ' or selected filters' : ''}.
+                </p>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="small-btn"
+                    style={{ marginTop: '10px' }}
+                    onClick={resetStorefrontFilters}
+                  >
+                    Clear search & filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <section className="grid">
+                {filteredProducts.map((p) => {
+                  const qty = cart[p.id] || 0;
+                  const soldOut = p.stock_qty === 0;
+                  return (
+                    <div key={p.id} className="card">
+                      <img src={p.image_url} alt={p.name} />
+                      <div className="card-body">
+                        <span className="sku">{p.sku}</span>
+                        <h3>{p.name}</h3>
+                        <p>{p.description}</p>
+                        <div className="meta">
+                          <strong>{formatINR(p.price_paise)}</strong>
+                          <span className={soldOut ? 'out' : 'in'}>
+                            {soldOut ? 'Out of Stock' : `${p.stock_qty} in stock`}
+                          </span>
+                        </div>
+                        <div className="qty-controls">
+                          <button
+                            disabled={qty === 0}
+                            onClick={() => updateCartQty(p.id, -1, p.stock_qty)}
+                          >
+                            -
+                          </button>
+                          <span>{qty}</span>
+                          <button
+                            disabled={soldOut || qty >= p.stock_qty}
+                            onClick={() => updateCartQty(p.id, 1, p.stock_qty)}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                    <div className="qty-controls">
-                      <button disabled={qty === 0} onClick={() => updateCartQty(p.id, -1, p.stock_qty)}>
-                        -
-                      </button>
-                      <span>{qty}</span>
-                      <button
-                        disabled={soldOut || qty >= p.stock_qty}
-                        onClick={() => updateCartQty(p.id, 1, p.stock_qty)}
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </section>
+                  );
+                })}
+              </section>
+            )}
+          </div>
 
           <aside className="checkout-box">
             <h2>Checkout</h2>
@@ -724,6 +863,22 @@ export default function App() {
                 {busy ? 'Processing...' : `Pay ${formatINR(cartTotalPaise)} with Razorpay`}
               </button>
             </form>
+            {lastPurchasedOrder && (
+              <div className="auth-inline-info" style={{ marginTop: '14px', marginBottom: 0 }}>
+                <div>
+                  Last order: <strong>{lastPurchasedOrder}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="small-btn invoice-btn"
+                  style={{ marginTop: '8px' }}
+                  disabled={busy}
+                  onClick={() => handleDownloadInvoice(lastPurchasedOrder)}
+                >
+                  Download Invoice (PDF)
+                </button>
+              </div>
+            )}
           </aside>
         </div>
       )}
@@ -765,10 +920,24 @@ export default function App() {
 
           {trackedOrder && (
             <div className="order-card">
-              <p>
-                <strong>Order:</strong> {trackedOrder.order_number} |{' '}
-                <span className={`status ${trackedOrder.status}`}>{trackedOrder.status}</span>
-              </p>
+              <div className="admin-header">
+                <p style={{ margin: 0 }}>
+                  <strong>Order:</strong> {trackedOrder.order_number} |{' '}
+                  <span className={`status ${trackedOrder.status}`}>{trackedOrder.status}</span>
+                </p>
+                {(trackedOrder.status === 'PAID' ||
+                  trackedOrder.status === 'PARTIALLY_REFUNDED' ||
+                  trackedOrder.status === 'REFUNDED') && (
+                  <button
+                    type="button"
+                    className="small-btn invoice-btn"
+                    disabled={busy}
+                    onClick={() => handleDownloadInvoice(trackedOrder.order_number)}
+                  >
+                    Download Invoice (PDF)
+                  </button>
+                )}
+              </div>
               <p>
                 <strong>Customer:</strong> {trackedOrder.customer_name} ({trackedOrder.customer_phone})
               </p>
@@ -957,6 +1126,7 @@ export default function App() {
           onProductsChanged={loadProducts}
           setBanner={setBanner}
           initialOrderNumber={lookupOrderNum}
+          lastPurchasedOrder={lastPurchasedOrder}
         />
       )}
 
