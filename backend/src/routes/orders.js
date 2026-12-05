@@ -8,6 +8,98 @@ import { requireAdmin } from '../middleware/adminAuth.js';
 import { optionalAuth, requireAuth } from '../middleware/userAuth.js';
 
 const router = express.Router();
+const RETURN_CANCEL_WINDOW_DAYS = 10;
+const RETURN_CANCEL_WINDOW_MS = RETURN_CANCEL_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+
+function computeReturnWindow(createdAt) {
+  const ageMs = Math.max(0, Date.now() - new Date(createdAt).getTime());
+  return {
+    days_since_purchase: Math.floor(ageMs / (24 * 60 * 60 * 1000)),
+    within_return_window: ageMs <= RETURN_CANCEL_WINDOW_MS,
+    return_window_days: RETURN_CANCEL_WINDOW_DAYS,
+  };
+}
+
+async function fetchOrdersWithDetails(whereSql, params, limit = 25) {
+  const { rows: orders } = await pool.query(
+    `SELECT o.id, o.order_number, o.customer_name, o.customer_phone, o.total_paise,
+            o.status, o.razorpay_order_id, o.created_at, o.updated_at,
+            COALESCE(
+              json_agg(
+                json_build_object(
+                  'order_item_id', oi.id,
+                  'product_id', oi.product_id,
+                  'sku', p.sku,
+                  'name', p.name,
+                  'image_url', p.image_url,
+                  'quantity', oi.quantity,
+                  'refunded_quantity', oi.refunded_quantity,
+                  'refundable_quantity', (oi.quantity - oi.refunded_quantity),
+                  'unit_price_paise', oi.unit_price_paise
+                )
+                ORDER BY oi.id ASC
+              ) FILTER (WHERE oi.id IS NOT NULL),
+              '[]'
+            ) AS items
+     FROM orders o
+     LEFT JOIN order_items oi ON oi.order_id = o.id
+     LEFT JOIN products p ON p.id = oi.product_id
+     WHERE ${whereSql}
+     GROUP BY o.id
+     ORDER BY o.created_at DESC, o.id DESC
+     LIMIT $${params.length + 1};`,
+    [...params, limit]
+  );
+
+  if (orders.length === 0) return [];
+
+  const orderIds = orders.map((o) => o.id);
+  const refundsRes = await pool.query(
+    `SELECT r.id, r.order_id, r.razorpay_refund_id, r.amount_paise, r.reason, r.evidence_url, r.status, r.created_at,
+            COALESCE(
+              json_agg(
+                json_build_object(
+                  'order_item_id', ri.order_item_id,
+                  'product_id', oi.product_id,
+                  'name', p.name,
+                  'quantity', ri.quantity,
+                  'unit_price_paise', ri.unit_price_paise
+                )
+                ORDER BY ri.id ASC
+              ) FILTER (WHERE ri.id IS NOT NULL),
+              '[]'
+            ) AS items
+     FROM refunds r
+     LEFT JOIN refund_items ri ON ri.refund_id = r.id
+     LEFT JOIN order_items oi ON oi.id = ri.order_item_id
+     LEFT JOIN products p ON p.id = oi.product_id
+     WHERE r.order_id = ANY($1::INTEGER[])
+     GROUP BY r.id
+     ORDER BY r.created_at DESC, r.id DESC;`,
+    [orderIds]
+  );
+
+  const refundsByOrderId = new Map();
+  for (const r of refundsRes.rows) {
+    const list = refundsByOrderId.get(r.order_id) || [];
+    list.push(r);
+    refundsByOrderId.set(r.order_id, list);
+  }
+
+  return orders.map((order) => {
+    const orderRefunds = refundsByOrderId.get(order.id) || [];
+    const refundedPaise = orderRefunds
+      .filter((r) => r.status === 'PROCESSED')
+      .reduce((sum, r) => sum + r.amount_paise, 0);
+    return {
+      ...order,
+      refunded_paise: refundedPaise,
+      refundable_paise: Math.max(0, order.total_paise - refundedPaise),
+      refunds: orderRefunds,
+      ...computeReturnWindow(order.created_at),
+    };
+  });
+}
 
 function mergeOrderItems(items) {
   const byProduct = new Map();
@@ -237,18 +329,11 @@ router.post('/create', optionalAuth, async (req, res, next) => {
   }
 });
 
-// GET /api/orders/my — Signed-in user's recent orders
+// GET /api/orders/my — Signed-in user's full orders, items, return eligibility, and refunds
 router.get('/my', requireAuth, async (req, res, next) => {
   try {
-    const { rows } = await pool.query(
-      `SELECT id, order_number, total_paise, status, created_at
-       FROM orders
-       WHERE user_id = $1
-       ORDER BY created_at DESC
-       LIMIT 25;`,
-      [req.user.sub]
-    );
-    return res.json({ orders: rows });
+    const orders = await fetchOrdersWithDetails('o.user_id = $1', [req.user.sub], 25);
+    return res.json({ orders });
   } catch (err) {
     next(err);
   }
@@ -257,77 +342,11 @@ router.get('/my', requireAuth, async (req, res, next) => {
 // GET /api/orders/:orderNumber — Order Status, Line Items & Refund History Lookup
 router.get('/:orderNumber', async (req, res, next) => {
   try {
-    const { rows } = await pool.query(
-      `SELECT o.id, o.order_number, o.customer_name, o.customer_phone, o.total_paise,
-              o.status, o.razorpay_order_id, o.created_at, o.updated_at,
-              COALESCE(
-                json_agg(
-                  json_build_object(
-                    'order_item_id', oi.id,
-                    'product_id', oi.product_id,
-                    'sku', p.sku,
-                    'name', p.name,
-                    'image_url', p.image_url,
-                    'quantity', oi.quantity,
-                    'refunded_quantity', oi.refunded_quantity,
-                    'refundable_quantity', (oi.quantity - oi.refunded_quantity),
-                    'unit_price_paise', oi.unit_price_paise
-                  )
-                  ORDER BY oi.id ASC
-                ) FILTER (WHERE oi.id IS NOT NULL),
-                '[]'
-              ) AS items
-       FROM orders o
-       LEFT JOIN order_items oi ON oi.order_id = o.id
-       LEFT JOIN products p ON p.id = oi.product_id
-       WHERE o.order_number = $1
-       GROUP BY o.id;`,
-      [req.params.orderNumber]
-    );
-
-    if (rows.length === 0) {
+    const orders = await fetchOrdersWithDetails('o.order_number = $1', [req.params.orderNumber], 1);
+    if (orders.length === 0) {
       return res.status(404).json({ error: 'Order not found' });
     }
-
-    const order = rows[0];
-
-    const refundsRes = await pool.query(
-      `SELECT r.id, r.razorpay_refund_id, r.amount_paise, r.reason, r.evidence_url, r.status, r.created_at,
-              COALESCE(
-                json_agg(
-                  json_build_object(
-                    'order_item_id', ri.order_item_id,
-                    'product_id', oi.product_id,
-                    'name', p.name,
-                    'quantity', ri.quantity,
-                    'unit_price_paise', ri.unit_price_paise
-                  )
-                  ORDER BY ri.id ASC
-                ) FILTER (WHERE ri.id IS NOT NULL),
-                '[]'
-              ) AS items
-       FROM refunds r
-       LEFT JOIN refund_items ri ON ri.refund_id = r.id
-       LEFT JOIN order_items oi ON oi.id = ri.order_item_id
-       LEFT JOIN products p ON p.id = oi.product_id
-       WHERE r.order_id = $1
-       GROUP BY r.id
-       ORDER BY r.created_at DESC, r.id DESC;`,
-      [order.id]
-    );
-
-    const refundedPaise = refundsRes.rows
-      .filter((r) => r.status === 'PROCESSED')
-      .reduce((sum, r) => sum + r.amount_paise, 0);
-
-    return res.json({
-      order: {
-        ...order,
-        refunded_paise: refundedPaise,
-        refundable_paise: Math.max(0, order.total_paise - refundedPaise),
-        refunds: refundsRes.rows,
-      },
-    });
+    return res.json({ order: orders[0] });
   } catch (err) {
     next(err);
   }
@@ -386,7 +405,7 @@ router.post('/:orderNumber/refund', async (req, res, next) => {
 
     // 1. Lock order row
     const orderRes = await client.query(
-      `SELECT id, order_number, customer_name, customer_phone, total_paise, status
+      `SELECT id, order_number, customer_name, customer_phone, total_paise, status, created_at
        FROM orders
        WHERE order_number = $1
        FOR UPDATE;`,
@@ -399,6 +418,13 @@ router.post('/:orderNumber/refund', async (req, res, next) => {
     }
 
     const order = orderRes.rows[0];
+
+    if (!computeReturnWindow(order.created_at).within_return_window) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: `Return/cancel window expired: orders purchased more than ${RETURN_CANCEL_WINDOW_DAYS} days ago cannot be returned or cancelled.`,
+      });
+    }
 
     if (order.status !== 'PAID' && order.status !== 'PARTIALLY_REFUNDED') {
       await client.query('ROLLBACK');
@@ -644,7 +670,7 @@ router.post('/:orderNumber/cancel', async (req, res, next) => {
     await client.query('BEGIN');
 
     const orderRes = await client.query(
-      `SELECT id, order_number, status
+      `SELECT id, order_number, status, created_at
        FROM orders
        WHERE order_number = $1
        FOR UPDATE;`,
@@ -657,6 +683,12 @@ router.post('/:orderNumber/cancel', async (req, res, next) => {
     }
 
     const order = orderRes.rows[0];
+    if (!computeReturnWindow(order.created_at).within_return_window) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: `Cancellation window expired: orders purchased more than ${RETURN_CANCEL_WINDOW_DAYS} days ago cannot be cancelled.`,
+      });
+    }
     if (order.status !== 'CREATED') {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: `Cannot cancel order in "${order.status}" status` });

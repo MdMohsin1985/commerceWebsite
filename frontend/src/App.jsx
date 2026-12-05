@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AddressView,
+  CartView,
+  OrdersView,
+  PasswordResetView,
+  ProfileView,
+} from './components/AccountPages.jsx';
 import AdminDashboard from './components/AdminDashboard.jsx';
 import AuthPage from './components/AuthPage.jsx';
 import { formatINR, formatIST } from './utils/format.js';
 import './App.css';
 
 const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
+const ADMIN_EMAIL = 'mohsinsang@gmail.com';
 
 export default function App() {
   const [tab, setTab] = useState('store'); // 'store' | 'track' | 'admin'
@@ -39,9 +47,15 @@ export default function App() {
   });
   const [currentUser, setCurrentUser] = useState(null);
   const [myOrders, setMyOrders] = useState([]);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef(null);
 
-  // Admin state
-  const [adminKey, setAdminKey] = useState('poc_admin_secret_2026');
+  const isAdminUser = Boolean(
+    currentUser &&
+      (currentUser.email?.toLowerCase() === ADMIN_EMAIL || currentUser.role === 'ADMIN')
+  );
+
+  // Theme state
   const [darkMode, setDarkMode] = useState(() => {
     try {
       return localStorage.getItem('theme') === 'dark';
@@ -112,6 +126,7 @@ export default function App() {
         if (cancelled) return;
         setAuthToken('');
         setCurrentUser(null);
+        setTab((prev) => (prev === 'admin' ? 'store' : prev));
         try {
           localStorage.removeItem('auth_token');
         } catch {
@@ -123,8 +138,26 @@ export default function App() {
     };
   }, [authToken]);
 
+  const refreshMyOrders = useCallback(async () => {
+    if (!authToken) {
+      setMyOrders([]);
+      return;
+    }
+    try {
+      const res = await fetch(`${API}/api/orders/my`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setMyOrders(data.orders || []);
+    } catch {
+      // Non-fatal helper list
+    }
+  }, [authToken]);
+
   useEffect(() => {
-    if (tab !== 'track' || !currentUser || !authToken) return;
+    if (!currentUser || !authToken) return;
+    if (tab !== 'orders' && tab !== 'track') return;
     let cancelled = false;
     fetch(`${API}/api/orders/my`, {
       headers: { Authorization: `Bearer ${authToken}` },
@@ -142,6 +175,24 @@ export default function App() {
       cancelled = true;
     };
   }, [tab, currentUser, authToken]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleOutsideClick = (event) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setUserMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [userMenuOpen]);
 
   const updateCartQty = (productId, delta, maxStock) => {
     setCart((prev) => {
@@ -211,8 +262,13 @@ export default function App() {
               type: 'success',
               text: `Payment captured! Order ${verifyData.order_number} is PAID & WhatsApp receipt triggered.`,
             });
-            fetchOrderDetails(data.order.order_number);
-            setTab('track');
+            if (currentUser) {
+              await refreshMyOrders();
+              setTab('orders');
+            } else {
+              fetchOrderDetails(data.order.order_number);
+              setTab('track');
+            }
           } else {
             setBanner({ type: 'error', text: verifyData.error || 'Payment verification failed' });
           }
@@ -380,6 +436,12 @@ export default function App() {
     }
   };
 
+  const handleUserUpdated = (updatedUser) => {
+    setCurrentUser(updatedUser);
+    setCustomerName(updatedUser.name);
+    if (updatedUser.phone) setCustomerPhone(updatedUser.phone);
+  };
+
   const handleAuthSuccess = (user, token, message) => {
     setAuthToken(token);
     setCurrentUser(user);
@@ -398,25 +460,39 @@ export default function App() {
     setAuthToken('');
     setCurrentUser(null);
     setMyOrders([]);
+    setCart({});
+    setLookupOrderNum('');
+    setTrackedOrder(null);
+    setRefundSelection({});
+    setCustomerName('');
+    setCustomerPhone('');
+    setUserMenuOpen(false);
     try {
       localStorage.removeItem('auth_token');
     } catch {
       // Ignore storage errors
     }
     setBanner({ type: 'warn', text: 'Logged out.' });
-    if (tab === 'auth') setTab('store');
+    if (tab !== 'store' && tab !== 'track') setTab('store');
   };
 
   const switchTab = (nextTab) => {
     setBanner(null);
+    setUserMenuOpen(false);
     setTab(nextTab);
   };
 
   const openOrderInRefundTab = (orderNumber) => {
     setBanner(null);
+    setUserMenuOpen(false);
     setLookupOrderNum(orderNumber);
-    setTab('track');
-    fetchOrderDetails(orderNumber);
+    if (currentUser) {
+      refreshMyOrders();
+      setTab('orders');
+    } else {
+      setTab('track');
+      fetchOrderDetails(orderNumber);
+    }
   };
 
   return (
@@ -429,24 +505,99 @@ export default function App() {
           <button className={tab === 'store' ? 'active' : ''} onClick={() => switchTab('store')}>
             Storefront ({cartItems.reduce((a, b) => a + b.quantity, 0)})
           </button>
-          <button className={tab === 'track' ? 'active' : ''} onClick={() => switchTab('track')}>
-            Track & Refund
-          </button>
-          <button
-            className={tab === 'admin' ? 'active' : ''}
-            onClick={() => switchTab('admin')}
-          >
-            Admin Dashboard
-          </button>
+          {!currentUser && (
+            <button className={tab === 'track' ? 'active' : ''} onClick={() => switchTab('track')}>
+              Track & Refund
+            </button>
+          )}
+          {isAdminUser && (
+            <button
+              className={tab === 'admin' ? 'active' : ''}
+              onClick={() => switchTab('admin')}
+            >
+              Admin Dashboard
+            </button>
+          )}
           {currentUser ? (
-            <>
-              <span className="user-pill" title={currentUser.email}>
-                Hi, {currentUser.name.split(' ')[0]}
-              </span>
-              <button type="button" onClick={handleLogout}>
-                Logout
+            <div className="user-menu-wrap" ref={userMenuRef}>
+              <button
+                type="button"
+                className={`user-menu-trigger ${userMenuOpen ? 'active' : ''}`}
+                aria-haspopup="menu"
+                aria-expanded={userMenuOpen}
+                onClick={() => setUserMenuOpen((prev) => !prev)}
+              >
+                <span>Hi, {currentUser.name.split(' ')[0]}</span>
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <line x1="3" y1="6" x2="21" y2="6" />
+                  <line x1="3" y1="12" x2="21" y2="12" />
+                  <line x1="3" y1="18" x2="21" y2="18" />
+                </svg>
               </button>
-            </>
+
+              {userMenuOpen && (
+                <div className="user-menu-dropdown" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={tab === 'profile' ? 'active-item' : ''}
+                    onClick={() => switchTab('profile')}
+                  >
+                    Profile
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={tab === 'address' ? 'active-item' : ''}
+                    onClick={() => switchTab('address')}
+                  >
+                    Address
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={tab === 'orders' ? 'active-item' : ''}
+                    onClick={() => switchTab('orders')}
+                  >
+                    Orders
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={tab === 'cart' ? 'active-item' : ''}
+                    onClick={() => switchTab('cart')}
+                  >
+                    Cart ({cartItems.reduce((a, b) => a + b.quantity, 0)})
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={tab === 'password-reset' ? 'active-item' : ''}
+                    onClick={() => switchTab('password-reset')}
+                  >
+                    Password Reset
+                  </button>
+                  <div className="user-menu-divider" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="logout-item"
+                    onClick={handleLogout}
+                  >
+                    Logout
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <button
               className={tab === 'auth' ? 'active' : ''}
@@ -778,11 +929,68 @@ export default function App() {
         />
       )}
 
-      {tab === 'admin' && (
+      {tab === 'profile' && currentUser && (
+        <ProfileView
+          apiBase={API}
+          authToken={authToken}
+          currentUser={currentUser}
+          onUserUpdated={handleUserUpdated}
+          setBanner={setBanner}
+        />
+      )}
+
+      {tab === 'address' && currentUser && (
+        <AddressView
+          apiBase={API}
+          authToken={authToken}
+          currentUser={currentUser}
+          onUserUpdated={handleUserUpdated}
+          setBanner={setBanner}
+        />
+      )}
+
+      {tab === 'orders' && currentUser && (
+        <OrdersView
+          apiBase={API}
+          myOrders={myOrders}
+          onOrdersRefresh={refreshMyOrders}
+          onProductsChanged={loadProducts}
+          setBanner={setBanner}
+          initialOrderNumber={lookupOrderNum}
+        />
+      )}
+
+      {tab === 'cart' && currentUser && (
+        <CartView
+          products={products}
+          cartItems={cartItems}
+          cartTotalPaise={cartTotalPaise}
+          updateCartQty={updateCartQty}
+          customerName={customerName}
+          setCustomerName={setCustomerName}
+          customerPhone={customerPhone}
+          setCustomerPhone={setCustomerPhone}
+          currentUser={currentUser}
+          onCheckout={handleCheckout}
+          onBrowseStorefront={() => switchTab('store')}
+          onGoToAddress={() => switchTab('address')}
+          busy={busy}
+        />
+      )}
+
+      {tab === 'password-reset' && currentUser && (
+        <PasswordResetView
+          apiBase={API}
+          authToken={authToken}
+          currentUser={currentUser}
+          setBanner={setBanner}
+        />
+      )}
+
+      {tab === 'admin' && isAdminUser && (
         <AdminDashboard
           apiBase={API}
-          adminKey={adminKey}
-          setAdminKey={setAdminKey}
+          authToken={authToken}
           onProductsChanged={loadProducts}
           onOpenOrderInRefund={openOrderInRefundTab}
           setBanner={setBanner}

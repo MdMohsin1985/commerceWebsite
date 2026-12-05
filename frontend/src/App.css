@@ -200,3 +200,43 @@ th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--app-bor
 .auth-forgot-row { display: flex; justify-content: flex-end; margin: -6px 0 14px; font-size: 0.86rem; }
 .my-orders-bar { margin-bottom: 16px; }
 .my-orders-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.user-menu-wrap { position: relative; }
+.tabs button.user-menu-trigger { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; background: var(--app-badge-bg); color: var(--app-text-strong); border-color: var(--app-border); }
+.tabs button.user-menu-trigger.active { background: var(--app-active-bg); color: var(--app-active-text); border-color: var(--app-active-bg); }
+.user-menu-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 195px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.22);
+  padding: 6px;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tabs .user-menu-dropdown button {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--app-text);
+  padding: 9px 12px;
+  border-radius: 6px;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+.tabs .user-menu-dropdown button:hover { background: var(--app-surface-alt); }
+.tabs .user-menu-dropdown button.active-item { background: var(--app-surface-selected); color: var(--app-link); font-weight: 600; }
+.tabs .user-menu-dropdown button.logout-item { color: #dc2626; }
+:root.dark .tabs .user-menu-dropdown button.logout-item { color: #f87171; }
+.user-menu-divider { height: 1px; background: var(--app-border-light); margin: 4px 0; }
+.account-panel { max-width: 640px; margin: 0 auto; }
+.account-actions-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.orders-stack { display: flex; flex-direction: column; gap: 14px; }
+.small-btn.active-chip { border-color: #2563eb; background: var(--app-surface-selected); color: var(--app-link); }
+.window-expired-note { font-size: 0.84rem; color: #b91c1c; font-weight: 500; }
+:root.dark .window-expired-note { color: #fca5a5; }

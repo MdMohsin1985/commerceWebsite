@@ -9,6 +9,16 @@ import { sendPasswordResetEmail } from '../services/email.js';
 const router = express.Router();
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const RESET_CODE_REGEX = /^\d{6}$/;
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'mohsinsang@gmail.com').trim().toLowerCase();
+const USER_PUBLIC_COLUMNS =
+  'id, name, email, phone, address_line1, address_line2, city, state, postal_code, country, role, created_at';
+
+function formatUser(row) {
+  return {
+    ...row,
+    role: row.email.toLowerCase() === ADMIN_EMAIL ? 'ADMIN' : row.role,
+  };
+}
 
 function hashResetCode(code) {
   return crypto.createHash('sha256').update(code).digest('hex');
@@ -35,14 +45,15 @@ router.post('/signup', async (req, res, next) => {
 
     const passwordHash = await hashPassword(rawPassword);
 
+    const role = cleanEmail === ADMIN_EMAIL ? 'ADMIN' : 'CUSTOMER';
     const { rows } = await pool.query(
       `INSERT INTO users (name, email, password_hash, role)
-       VALUES ($1, $2, $3, 'CUSTOMER')
-       RETURNING id, name, email, role, created_at;`,
-      [cleanName, cleanEmail, passwordHash]
+       VALUES ($1, $2, $3, $4)
+       RETURNING ${USER_PUBLIC_COLUMNS};`,
+      [cleanName, cleanEmail, passwordHash, role]
     );
 
-    const user = rows[0];
+    const user = formatUser(rows[0]);
     const token = createAuthToken(user);
 
     return res.status(201).json({
@@ -70,7 +81,7 @@ router.post('/login', async (req, res, next) => {
     }
 
     const { rows } = await pool.query(
-      `SELECT id, name, email, password_hash, role, created_at
+      `SELECT ${USER_PUBLIC_COLUMNS}, password_hash
        FROM users
        WHERE email = $1;`,
       [cleanEmail]
@@ -86,13 +97,8 @@ router.post('/login', async (req, res, next) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const user = {
-      id: record.id,
-      name: record.name,
-      email: record.email,
-      role: record.role,
-      created_at: record.created_at,
-    };
+    const { password_hash: _unusedHash, ...publicFields } = record;
+    const user = formatUser(publicFields);
     const token = createAuthToken(user);
 
     return res.json({
@@ -260,7 +266,7 @@ router.post('/reset-password', async (req, res, next) => {
 router.get('/me', requireAuth, async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, email, role, created_at
+      `SELECT ${USER_PUBLIC_COLUMNS}
        FROM users
        WHERE id = $1;`,
       [req.user.sub]
@@ -270,7 +276,141 @@ router.get('/me', requireAuth, async (req, res, next) => {
       return res.status(404).json({ error: 'User account not found' });
     }
 
-    return res.json({ user: rows[0] });
+    return res.json({ user: formatUser(rows[0]) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/auth/profile — Update signed-in user's name and phone
+router.patch('/profile', requireAuth, async (req, res, next) => {
+  try {
+    const { name, phone } = req.body || {};
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      return res.status(400).json({ error: 'Name must be between 2 and 100 characters' });
+    }
+
+    let cleanPhone = null;
+    if (phone !== undefined && phone !== null && String(phone).trim() !== '') {
+      const digits = String(phone).replace(/\D/g, '');
+      if (digits.length < 10 || digits.length > 15) {
+        return res.status(400).json({ error: 'Phone number must be 10 to 15 digits' });
+      }
+      cleanPhone = digits;
+    }
+
+    const { rows } = await pool.query(
+      `UPDATE users
+       SET name = $1, phone = $2, updated_at = NOW()
+       WHERE id = $3
+       RETURNING ${USER_PUBLIC_COLUMNS};`,
+      [cleanName, cleanPhone, req.user.sub]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'User account not found' });
+    }
+
+    return res.json({ message: 'Profile updated successfully', user: formatUser(rows[0]) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/auth/address — Save signed-in user's shipping address
+router.put('/address', requireAuth, async (req, res, next) => {
+  try {
+    const {
+      address_line1,
+      address_line2 = '',
+      city,
+      state,
+      postal_code,
+      country = 'India',
+    } = req.body || {};
+
+    const line1 = typeof address_line1 === 'string' ? address_line1.trim() : '';
+    const line2 = typeof address_line2 === 'string' ? address_line2.trim() : '';
+    const cleanCity = typeof city === 'string' ? city.trim() : '';
+    const cleanState = typeof state === 'string' ? state.trim() : '';
+    const cleanPostal = typeof postal_code === 'string' ? postal_code.trim() : '';
+    const cleanCountry = typeof country === 'string' && country.trim() ? country.trim() : 'India';
+
+    if (!line1 || line1.length > 200) {
+      return res.status(400).json({ error: 'Address Line 1 is required (max 200 characters)' });
+    }
+    if (line2.length > 200) {
+      return res.status(400).json({ error: 'Address Line 2 must be at most 200 characters' });
+    }
+    if (!cleanCity || cleanCity.length > 100) {
+      return res.status(400).json({ error: 'City is required (max 100 characters)' });
+    }
+    if (!cleanState || cleanState.length > 100) {
+      return res.status(400).json({ error: 'State is required (max 100 characters)' });
+    }
+    if (!cleanPostal || cleanPostal.length > 20) {
+      return res.status(400).json({ error: 'Postal / PIN code is required (max 20 characters)' });
+    }
+
+    const { rows } = await pool.query(
+      `UPDATE users
+       SET address_line1 = $1,
+           address_line2 = $2,
+           city = $3,
+           state = $4,
+           postal_code = $5,
+           country = $6,
+           updated_at = NOW()
+       WHERE id = $7
+       RETURNING ${USER_PUBLIC_COLUMNS};`,
+      [line1, line2, cleanCity, cleanState, cleanPostal, cleanCountry.slice(0, 80), req.user.sub]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'User account not found' });
+    }
+
+    return res.json({ message: 'Address saved successfully', user: formatUser(rows[0]) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/auth/change-password — Authenticated password reset/change
+router.post('/change-password', requireAuth, async (req, res, next) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    const rawCurrent = typeof currentPassword === 'string' ? currentPassword : '';
+    const rawNew = typeof newPassword === 'string' ? newPassword : '';
+
+    if (!rawCurrent) {
+      return res.status(400).json({ error: 'Current password is required' });
+    }
+    if (rawNew.length < 6 || rawNew.length > 128) {
+      return res.status(400).json({ error: 'New password must be between 6 and 128 characters' });
+    }
+
+    const userRes = await pool.query(
+      `SELECT id, password_hash FROM users WHERE id = $1;`,
+      [req.user.sub]
+    );
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({ error: 'User account not found' });
+    }
+
+    const valid = await verifyPassword(rawCurrent, userRes.rows[0].password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Current password is incorrect' });
+    }
+
+    const nextHash = await hashPassword(rawNew);
+    await pool.query(
+      `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2;`,
+      [nextHash, req.user.sub]
+    );
+
+    return res.json({ message: 'Password updated successfully.' });
   } catch (err) {
     next(err);
   }

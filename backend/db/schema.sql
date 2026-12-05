@@ -14,6 +14,12 @@ CREATE TABLE users (
     name VARCHAR(100) NOT NULL,
     email VARCHAR(255) UNIQUE NOT NULL,
     phone VARCHAR(15),
+    address_line1 VARCHAR(200),
+    address_line2 VARCHAR(200),
+    city VARCHAR(100),
+    state VARCHAR(100),
+    postal_code VARCHAR(20),
+    country VARCHAR(80) NOT NULL DEFAULT 'India',
     password_hash TEXT NOT NULL,
     role VARCHAR(20) NOT NULL DEFAULT 'CUSTOMER'
         CHECK (role IN ('CUSTOMER', 'ADMIN')),

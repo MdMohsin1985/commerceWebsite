@@ -22,8 +22,7 @@ async function parseJsonResponse(res) {
 
 export default function AdminDashboard({
   apiBase,
-  adminKey,
-  setAdminKey,
+  authToken,
   onProductsChanged,
   onOpenOrderInRefund,
   setBanner,
@@ -59,18 +58,24 @@ export default function AdminDashboard({
     return upData.url;
   };
 
-  const fetchAdminPayload = async (key, status, q) => {
+  const getAdminHeaders = (extra = {}) => ({
+    ...extra,
+    ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+  });
+
+  const fetchAdminPayload = async (token, status, q) => {
     const params = new URLSearchParams();
     if (status && status !== 'ALL') params.set('status', status);
     if (q.trim()) params.set('q', q.trim());
     const queryString = params.toString() ? `?${params.toString()}` : '';
+    const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
 
     const [prodRes, ordRes] = await Promise.all([
       fetch(`${apiBase}/api/products/all`, {
-        headers: { 'x-admin-key': key },
+        headers: authHeaders,
       }),
       fetch(`${apiBase}/api/orders${queryString}`, {
-        headers: { 'x-admin-key': key },
+        headers: authHeaders,
       }),
     ]);
 
@@ -92,7 +97,7 @@ export default function AdminDashboard({
     const activeSearch = overrides.q ?? searchQuery;
     setBusy(true);
     try {
-      const data = await fetchAdminPayload(adminKey, activeStatus, activeSearch);
+      const data = await fetchAdminPayload(authToken, activeStatus, activeSearch);
       setAdminProducts(data.products);
       setAdminOrders(data.orders);
     } catch (err) {
@@ -104,7 +109,7 @@ export default function AdminDashboard({
 
   useEffect(() => {
     let cancelled = false;
-    fetchAdminPayload(adminKey, 'ALL', '')
+    fetchAdminPayload(authToken, 'ALL', '')
       .then((data) => {
         if (cancelled) return;
         setAdminProducts(data.products);
@@ -140,10 +145,7 @@ export default function AdminDashboard({
 
       const res = await fetch(`${apiBase}/api/products`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
-        },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           sku: newProduct.sku.trim(),
           name: newProduct.name.trim(),
@@ -212,10 +214,7 @@ export default function AdminDashboard({
 
       const res = await fetch(`${apiBase}/api/products/${editingProductId}`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
-        },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           sku: editDraft.sku.trim(),
           name: editDraft.name.trim(),
@@ -249,10 +248,7 @@ export default function AdminDashboard({
     try {
       const res = await fetch(`${apiBase}/api/products/${product.id}`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
-        },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ is_active: !product.is_active }),
       });
       const data = await parseJsonResponse(res);
@@ -288,10 +284,7 @@ export default function AdminDashboard({
     try {
       const res = await fetch(`${apiBase}/api/products/reorder`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
-        },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ orderedIds: nextActive.map((p) => p.id) }),
       });
       const data = await parseJsonResponse(res);
@@ -333,16 +326,12 @@ export default function AdminDashboard({
     <section className="panel">
       <div className="admin-header">
         <h2>Admin Product & Order Management</h2>
-      </div>
-
-      <div className="search-row">
-        <input
-          type="password"
-          value={adminKey}
-          onChange={(e) => setAdminKey(e.target.value)}
-          placeholder="x-admin-key"
-        />
-        <button type="button" onClick={() => loadAdminData()} disabled={busy}>
+        <button
+          type="button"
+          className="secondary-btn"
+          onClick={() => loadAdminData()}
+          disabled={busy}
+        >
           {busy ? 'Loading...' : 'Refresh Admin Data'}
         </button>
       </div>
