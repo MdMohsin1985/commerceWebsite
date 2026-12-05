@@ -8,6 +8,102 @@ import { razorpay } from '../config/razorpay.js';
 const router = express.Router();
 const CACHE_KEY = 'catalog:products:active';
 
+async function invalidateCatalogCache() {
+  try {
+    await redis.del(CACHE_KEY);
+  } catch (err) {
+    console.warn('Redis cache invalidation skipped:', err.message);
+  }
+}
+
+function mergeOrderItems(items) {
+  const byProduct = new Map();
+  for (const raw of items) {
+    const productId = Number(raw.product_id);
+    const quantity = Number(raw.quantity);
+    if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(quantity) || quantity <= 0) {
+      return null;
+    }
+    byProduct.set(productId, (byProduct.get(productId) ?? 0) + quantity);
+  }
+  return Array.from(byProduct.entries())
+    .map(([product_id, quantity]) => ({ product_id, quantity }))
+    .sort((a, b) => a.product_id - b.product_id);
+}
+
+function resolveRefundSelections(requestedItems, orderItems) {
+  const byOrderItemId = new Map(orderItems.map((row) => [row.id, row]));
+  const byProductId = new Map(orderItems.map((row) => [row.product_id, row]));
+
+  if (requestedItems === undefined) {
+    const allRemaining = orderItems
+      .map((row) => ({
+        orderItem: row,
+        quantity: row.quantity - row.refunded_quantity,
+      }))
+      .filter((entry) => entry.quantity > 0);
+
+    if (allRemaining.length === 0) {
+      return { error: 'No refundable items remaining on this order', status: 400 };
+    }
+    return { selections: allRemaining };
+  }
+
+  if (!Array.isArray(requestedItems) || requestedItems.length === 0) {
+    return { error: 'Select at least one product to refund in items[]', status: 400 };
+  }
+
+  const aggregatedQtyByOrderItemId = new Map();
+
+  for (const entry of requestedItems) {
+    const hasOrderItemId = entry?.order_item_id !== undefined && entry?.order_item_id !== null;
+    const orderItem = hasOrderItemId
+      ? byOrderItemId.get(Number(entry.order_item_id))
+      : byProductId.get(Number(entry?.product_id));
+
+    if (!orderItem) {
+      return { error: 'One or more selected items do not belong to this order', status: 400 };
+    }
+
+    const remaining = orderItem.quantity - orderItem.refunded_quantity;
+    if (remaining <= 0) {
+      return {
+        error: `"${orderItem.name}" has already been fully refunded`,
+        status: 409,
+      };
+    }
+
+    const requestedQty =
+      entry?.quantity === undefined || entry?.quantity === null
+        ? remaining
+        : Number(entry.quantity);
+
+    if (!Number.isInteger(requestedQty) || requestedQty <= 0) {
+      return {
+        error: `Invalid refund quantity for "${orderItem.name}"`,
+        status: 400,
+      };
+    }
+
+    const nextTotal = (aggregatedQtyByOrderItemId.get(orderItem.id) ?? 0) + requestedQty;
+    if (nextTotal > remaining) {
+      return {
+        error: `Cannot refund ${nextTotal} of "${orderItem.name}" (only ${remaining} refundable remaining)`,
+        status: 409,
+      };
+    }
+
+    aggregatedQtyByOrderItemId.set(orderItem.id, nextTotal);
+  }
+
+  const selections = Array.from(aggregatedQtyByOrderItemId.entries()).map(([id, quantity]) => ({
+    orderItem: byOrderItemId.get(id),
+    quantity,
+  }));
+
+  return { selections };
+}
+
 // POST /api/orders/create — Concurrency-Safe Checkout
 router.post('/create', async (req, res, next) => {
   const { customer_name, customer_phone, items } = req.body;
@@ -22,12 +118,10 @@ router.post('/create', async (req, res, next) => {
     return res.status(400).json({ error: 'Invalid customer_phone format' });
   }
 
-  // Sort product IDs ascending before locking to prevent deadlocks across concurrent carts
-  const sortedItems = [...items]
-    .map((i) => ({ product_id: Number(i.product_id), quantity: Number(i.quantity) }))
-    .sort((a, b) => a.product_id - b.product_id);
+  // Merge duplicate product IDs and sort ascending before locking to prevent deadlocks
+  const sortedItems = mergeOrderItems(items);
 
-  if (sortedItems.some((i) => !Number.isInteger(i.product_id) || !Number.isInteger(i.quantity) || i.quantity <= 0)) {
+  if (!sortedItems || sortedItems.length === 0) {
     return res.status(400).json({ error: 'Each item requires a valid product_id and positive integer quantity' });
   }
 
@@ -126,7 +220,7 @@ router.post('/create', async (req, res, next) => {
     await client.query('COMMIT');
 
     // 5. Bust stale Redis product cache so updated stock reflects immediately
-    await redis.del(CACHE_KEY);
+    await invalidateCatalogCache();
 
     return res.status(201).json({
       message: 'Order created and stock reserved',
@@ -150,7 +244,7 @@ router.post('/create', async (req, res, next) => {
   }
 });
 
-// GET /api/orders/:orderNumber — Order Status & Line Items Lookup
+// GET /api/orders/:orderNumber — Order Status, Line Items & Refund History Lookup
 router.get('/:orderNumber', async (req, res, next) => {
   try {
     const { rows } = await pool.query(
@@ -159,11 +253,17 @@ router.get('/:orderNumber', async (req, res, next) => {
               COALESCE(
                 json_agg(
                   json_build_object(
+                    'order_item_id', oi.id,
                     'product_id', oi.product_id,
+                    'sku', p.sku,
                     'name', p.name,
+                    'image_url', p.image_url,
                     'quantity', oi.quantity,
+                    'refunded_quantity', oi.refunded_quantity,
+                    'refundable_quantity', (oi.quantity - oi.refunded_quantity),
                     'unit_price_paise', oi.unit_price_paise
                   )
+                  ORDER BY oi.id ASC
                 ) FILTER (WHERE oi.id IS NOT NULL),
                 '[]'
               ) AS items
@@ -179,7 +279,45 @@ router.get('/:orderNumber', async (req, res, next) => {
       return res.status(404).json({ error: 'Order not found' });
     }
 
-    return res.json({ order: rows[0] });
+    const order = rows[0];
+
+    const refundsRes = await pool.query(
+      `SELECT r.id, r.razorpay_refund_id, r.amount_paise, r.reason, r.evidence_url, r.status, r.created_at,
+              COALESCE(
+                json_agg(
+                  json_build_object(
+                    'order_item_id', ri.order_item_id,
+                    'product_id', oi.product_id,
+                    'name', p.name,
+                    'quantity', ri.quantity,
+                    'unit_price_paise', ri.unit_price_paise
+                  )
+                  ORDER BY ri.id ASC
+                ) FILTER (WHERE ri.id IS NOT NULL),
+                '[]'
+              ) AS items
+       FROM refunds r
+       LEFT JOIN refund_items ri ON ri.refund_id = r.id
+       LEFT JOIN order_items oi ON oi.id = ri.order_item_id
+       LEFT JOIN products p ON p.id = oi.product_id
+       WHERE r.order_id = $1
+       GROUP BY r.id
+       ORDER BY r.created_at DESC, r.id DESC;`,
+      [order.id]
+    );
+
+    const refundedPaise = refundsRes.rows
+      .filter((r) => r.status === 'PROCESSED')
+      .reduce((sum, r) => sum + r.amount_paise, 0);
+
+    return res.json({
+      order: {
+        ...order,
+        refunded_paise: refundedPaise,
+        refundable_paise: Math.max(0, order.total_paise - refundedPaise),
+        refunds: refundsRes.rows,
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -205,9 +343,9 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// POST /api/orders/:orderNumber/refund — Process Full Refund & Restore Stock
+// POST /api/orders/:orderNumber/refund — Process Full or Item-Level Partial Refund & Restore Stock
 router.post('/:orderNumber/refund', async (req, res, next) => {
-  const { reason = 'Customer requested refund', evidence_url = null } = req.body || {};
+  const { reason = 'Customer requested refund', evidence_url = null, items } = req.body || {};
   const client = await pool.connect();
 
   try {
@@ -229,14 +367,37 @@ router.post('/:orderNumber/refund', async (req, res, next) => {
 
     const order = orderRes.rows[0];
 
-    if (order.status !== 'PAID') {
+    if (order.status !== 'PAID' && order.status !== 'PARTIALLY_REFUNDED') {
       await client.query('ROLLBACK');
       return res.status(400).json({
-        error: `Cannot refund order in status "${order.status}". Only PAID orders can be refunded.`,
+        error: `Cannot refund order in status "${order.status}". Only PAID or PARTIALLY_REFUNDED orders can be refunded.`,
       });
     }
 
-    // 2. Fetch captured payment record
+    // 2. Lock order items and resolve selected items/quantities
+    const itemsRes = await client.query(
+      `SELECT oi.id, oi.product_id, oi.quantity, oi.refunded_quantity, oi.unit_price_paise, p.name
+       FROM order_items oi
+       JOIN products p ON p.id = oi.product_id
+       WHERE oi.order_id = $1
+       ORDER BY oi.id ASC
+       FOR UPDATE OF oi;`,
+      [order.id]
+    );
+
+    const resolved = resolveRefundSelections(items, itemsRes.rows);
+    if (resolved.error) {
+      await client.query('ROLLBACK');
+      return res.status(resolved.status).json({ error: resolved.error });
+    }
+
+    const { selections } = resolved;
+    const refundAmountPaise = selections.reduce(
+      (sum, sel) => sum + sel.quantity * sel.orderItem.unit_price_paise,
+      0
+    );
+
+    // 3. Fetch captured payment record & verify remaining refundable amount
     const payRes = await client.query(
       `SELECT id, razorpay_payment_id, amount_paise
        FROM payments
@@ -253,59 +414,112 @@ router.post('/:orderNumber/refund', async (req, res, next) => {
 
     const payment = payRes.rows[0];
 
-    // 3. Call Razorpay Refunds API (for simulated pay_test_ IDs, create a mock refund ID)
+    const refundedSumRes = await client.query(
+      `SELECT COALESCE(SUM(amount_paise), 0)::INTEGER AS refunded_paise
+       FROM refunds
+       WHERE order_id = $1 AND status = 'PROCESSED';`,
+      [order.id]
+    );
+    const alreadyRefundedPaise = refundedSumRes.rows[0].refunded_paise;
+
+    if (alreadyRefundedPaise + refundAmountPaise > payment.amount_paise) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        error: `Refund amount (${refundAmountPaise}) exceeds remaining captured payment balance (${payment.amount_paise - alreadyRefundedPaise})`,
+      });
+    }
+
+    // 4. Call Razorpay Refunds API (for simulated pay_test_ IDs, create a mock refund ID)
     let razorpayRefundId;
     if (payment.razorpay_payment_id.startsWith('pay_test_')) {
       razorpayRefundId = `rfnd_sim_${Date.now()}`;
     } else {
       const rzpRefund = await razorpay.payments.refund(payment.razorpay_payment_id, {
-        amount: payment.amount_paise,
-        notes: { order_number: order.order_number, reason },
+        amount: refundAmountPaise,
+        notes: {
+          order_number: order.order_number,
+          reason,
+          items: selections.map((s) => `${s.orderItem.product_id}x${s.quantity}`).join(','),
+        },
       });
       razorpayRefundId = rzpRefund.id;
     }
 
-    // 4. Record refund, update order status, and restore inventory
+    // 5. Record refund, refund line items, update order_items, restore stock, and set order status
     const refundInsert = await client.query(
       `INSERT INTO refunds (order_id, payment_id, razorpay_refund_id, amount_paise, reason, evidence_url, status)
-      VALUES ($1, $2, $3, $4, $5, $6, 'PROCESSED')
-      RETURNING id, razorpay_refund_id, amount_paise, reason, evidence_url, status, created_at;`,
-      [order.id, payment.id, razorpayRefundId, payment.amount_paise, reason, evidence_url]
+       VALUES ($1, $2, $3, $4, $5, $6, 'PROCESSED')
+       RETURNING id, razorpay_refund_id, amount_paise, reason, evidence_url, status, created_at;`,
+      [order.id, payment.id, razorpayRefundId, refundAmountPaise, reason, evidence_url]
     );
+    const refund = refundInsert.rows[0];
+
+    const refundedItemsSummary = [];
+    for (const sel of selections) {
+      await client.query(
+        `INSERT INTO refund_items (refund_id, order_item_id, quantity, unit_price_paise)
+         VALUES ($1, $2, $3, $4);`,
+        [refund.id, sel.orderItem.id, sel.quantity, sel.orderItem.unit_price_paise]
+      );
+
+      await client.query(
+        `UPDATE order_items
+         SET refunded_quantity = refunded_quantity + $1
+         WHERE id = $2;`,
+        [sel.quantity, sel.orderItem.id]
+      );
+
+      await client.query(
+        `UPDATE products
+         SET stock_qty = stock_qty + $1
+         WHERE id = $2;`,
+        [sel.quantity, sel.orderItem.product_id]
+      );
+
+      refundedItemsSummary.push({
+        order_item_id: sel.orderItem.id,
+        product_id: sel.orderItem.product_id,
+        name: sel.orderItem.name,
+        quantity: sel.quantity,
+        unit_price_paise: sel.orderItem.unit_price_paise,
+      });
+    }
+
+    const refundedQtyByItemId = new Map(selections.map((s) => [s.orderItem.id, s.quantity]));
+    const isFullyRefunded = itemsRes.rows.every(
+      (row) => row.refunded_quantity + (refundedQtyByItemId.get(row.id) ?? 0) >= row.quantity
+    );
+    const nextOrderStatus = isFullyRefunded ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
 
     await client.query(
       `UPDATE orders
-       SET status = 'REFUNDED', updated_at = NOW()
-       WHERE id = $1;`,
-      [order.id]
-    );
-
-    await client.query(
-      `UPDATE products p
-       SET stock_qty = p.stock_qty + oi.quantity
-       FROM order_items oi
-       WHERE oi.order_id = $1 AND p.id = oi.product_id;`,
-      [order.id]
+       SET status = $1, updated_at = NOW()
+       WHERE id = $2;`,
+      [nextOrderStatus, order.id]
     );
 
     await client.query('COMMIT');
 
-    // 5. Invalidate Redis catalog cache so restored stock shows immediately
-    await redis.del(CACHE_KEY);
+    // 6. Invalidate Redis catalog cache so restored stock shows immediately
+    await invalidateCatalogCache();
 
-    // 6. Send WhatsApp refund alert
+    // 7. Send WhatsApp refund alert for the actual refunded amount
     const waResult = await sendRefundConfirmationWhatsApp({
       phone: order.customer_phone,
       customerName: order.customer_name,
       orderNumber: order.order_number,
-      amountPaise: payment.amount_paise,
+      amountPaise: refundAmountPaise,
       refundId: razorpayRefundId,
     });
 
     return res.json({
-      message: 'Refund processed and stock restored',
+      message: isFullyRefunded
+        ? 'Full refund processed and stock restored'
+        : 'Partial refund processed for selected items and stock restored',
       order_number: order.order_number,
-      refund: refundInsert.rows[0],
+      order_status: nextOrderStatus,
+      refund,
+      refunded_items: refundedItemsSummary,
       whatsapp: waResult.sent ? 'sent' : 'skipped_or_failed',
     });
   } catch (err) {
@@ -429,7 +643,7 @@ router.post('/:orderNumber/cancel', async (req, res, next) => {
     );
 
     await client.query('COMMIT');
-    await redis.del(CACHE_KEY);
+    await invalidateCatalogCache();
 
     return res.json({ status: 'CANCELLED', order_number: order.order_number });
   } catch (err) {

@@ -26,7 +26,7 @@ CREATE TABLE orders (
     customer_phone VARCHAR(15) NOT NULL, -- Stored as 9198XXXXXXXX for WhatsApp API
     total_paise INTEGER NOT NULL CHECK (total_paise > 0),
     status VARCHAR(25) NOT NULL DEFAULT 'CREATED'
-        CHECK (status IN ('CREATED', 'PAID', 'FAILED', 'REFUND_REQUESTED', 'REFUNDED')),
+        CHECK (status IN ('CREATED', 'PAID', 'PARTIALLY_REFUNDED', 'FAILED', 'REFUND_REQUESTED', 'REFUNDED')),
     razorpay_order_id VARCHAR(100) UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -38,6 +38,7 @@ CREATE TABLE order_items (
     order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
     product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
     quantity INTEGER NOT NULL CHECK (quantity > 0),
+    refunded_quantity INTEGER NOT NULL DEFAULT 0 CHECK (refunded_quantity >= 0 AND refunded_quantity <= quantity),
     unit_price_paise INTEGER NOT NULL CHECK (unit_price_paise > 0)
 );
 
@@ -62,9 +63,19 @@ CREATE TABLE refunds (
     razorpay_refund_id VARCHAR(100) UNIQUE,
     amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
     reason TEXT NOT NULL,
+    evidence_url TEXT,
     status VARCHAR(25) NOT NULL DEFAULT 'PENDING'
         CHECK (status IN ('PENDING', 'PROCESSED', 'FAILED')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 6. Itemized Refund Line Items
+CREATE TABLE refund_items (
+    id SERIAL PRIMARY KEY,
+    refund_id INTEGER NOT NULL REFERENCES refunds(id) ON DELETE CASCADE,
+    order_item_id INTEGER NOT NULL REFERENCES order_items(id) ON DELETE RESTRICT,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_price_paise INTEGER NOT NULL CHECK (unit_price_paise > 0)
 );
 
 -- Indexes for fast lookups on webhooks, phone numbers, and order history
@@ -72,3 +83,5 @@ CREATE INDEX idx_orders_customer_phone ON orders(customer_phone);
 CREATE INDEX idx_orders_razorpay_order_id ON orders(razorpay_order_id);
 CREATE INDEX idx_payments_order_id ON payments(order_id);
 CREATE INDEX idx_refunds_order_id ON refunds(order_id);
+CREATE INDEX idx_refund_items_refund_id ON refund_items(refund_id);
+CREATE INDEX idx_refund_items_order_item_id ON refund_items(order_item_id);

@@ -24,6 +24,7 @@ export default function App() {
   // Order Tracker & Photo Refund state
   const [lookupOrderNum, setLookupOrderNum] = useState('');
   const [trackedOrder, setTrackedOrder] = useState(null);
+  const [refundSelection, setRefundSelection] = useState({});
   const [refundReason, setRefundReason] = useState('Testing instant PoC refund');
   const [proofFile, setProofFile] = useState(null);
 
@@ -144,6 +145,15 @@ export default function App() {
     }
   };
 
+  const initRefundSelection = (order) => {
+    const refundable = (order?.items || []).filter((item) => item.refundable_quantity > 0);
+    if (refundable.length === 1) {
+      setRefundSelection({ [refundable[0].order_item_id]: refundable[0].refundable_quantity });
+    } else {
+      setRefundSelection({});
+    }
+  };
+
   const fetchOrderDetails = async (orderNumberToFetch = lookupOrderNum) => {
     if (!orderNumberToFetch.trim()) return;
     setBusy(true);
@@ -152,18 +162,73 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Order not found');
       setTrackedOrder(data.order);
+      initRefundSelection(data.order);
     } catch (err) {
       setTrackedOrder(null);
+      setRefundSelection({});
       setBanner({ type: 'error', text: err.message });
     } finally {
       setBusy(false);
     }
   };
 
-  // Upload optional proof image to Cloudinary -> Trigger Refund
+  const canRefundOrder =
+    trackedOrder && (trackedOrder.status === 'PAID' || trackedOrder.status === 'PARTIALLY_REFUNDED');
+
+  const refundableItems = (trackedOrder?.items || []).filter((item) => item.refundable_quantity > 0);
+
+  const selectedRefundItems = (trackedOrder?.items || [])
+    .filter((item) => {
+      const qty = refundSelection[item.order_item_id] || 0;
+      return item.refundable_quantity > 0 && qty > 0;
+    })
+    .map((item) => ({
+      order_item_id: item.order_item_id,
+      product_id: item.product_id,
+      quantity: Math.min(refundSelection[item.order_item_id], item.refundable_quantity),
+      unit_price_paise: item.unit_price_paise,
+    }));
+
+  const selectedRefundPaise = selectedRefundItems.reduce(
+    (sum, item) => sum + item.quantity * item.unit_price_paise,
+    0
+  );
+
+  const toggleRefundItem = (item) => {
+    setRefundSelection((prev) => {
+      const next = { ...prev };
+      if (next[item.order_item_id]) {
+        delete next[item.order_item_id];
+      } else {
+        next[item.order_item_id] = item.refundable_quantity;
+      }
+      return next;
+    });
+  };
+
+  const updateRefundItemQty = (item, rawQty) => {
+    const parsed = Number(rawQty);
+    if (!Number.isInteger(parsed)) return;
+    setRefundSelection((prev) => {
+      const next = { ...prev };
+      const clamped = Math.max(1, Math.min(item.refundable_quantity, parsed));
+      next[item.order_item_id] = clamped;
+      return next;
+    });
+  };
+
+  const selectAllRefundable = () => {
+    const next = {};
+    for (const item of refundableItems) {
+      next[item.order_item_id] = item.refundable_quantity;
+    }
+    setRefundSelection(next);
+  };
+
+  // Upload optional proof image to Cloudinary -> Trigger Partial or Full Refund
   const handleRefund = async (e) => {
     e.preventDefault();
-    if (!trackedOrder) return;
+    if (!trackedOrder || selectedRefundItems.length === 0) return;
     setBusy(true);
     setBanner(null);
 
@@ -185,14 +250,22 @@ export default function App() {
       const refRes = await fetch(`${API}/api/orders/${trackedOrder.order_number}/refund`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: refundReason, evidence_url }),
+        body: JSON.stringify({
+          reason: refundReason,
+          evidence_url,
+          items: selectedRefundItems.map(({ order_item_id, product_id, quantity }) => ({
+            order_item_id,
+            product_id,
+            quantity,
+          })),
+        }),
       });
       const refData = await refRes.json();
       if (!refRes.ok) throw new Error(refData.error || 'Refund failed');
 
       setBanner({
         type: 'success',
-        text: `Refund ${refData.refund.razorpay_refund_id} processed! Stock restored & WhatsApp alert sent.`,
+        text: `Refund ${refData.refund.razorpay_refund_id} (${formatINR(refData.refund.amount_paise)}) processed! Status: ${refData.order_status}. Stock restored & WhatsApp alert sent.`,
       });
       setProofFile(null);
       await fetchOrderDetails(trackedOrder.order_number);
@@ -349,20 +422,90 @@ export default function App() {
                 <strong>Customer:</strong> {trackedOrder.customer_name} ({trackedOrder.customer_phone})
               </p>
               <p>
-                <strong>Amount:</strong> {formatINR(trackedOrder.total_paise)} |{' '}
-                <strong>Placed:</strong> {formatIST(trackedOrder.created_at)}
+                <strong>Amount:</strong> {formatINR(trackedOrder.total_paise)}
+                {trackedOrder.refunded_paise > 0 && (
+                  <>
+                    {' '}
+                    | <strong>Refunded:</strong> {formatINR(trackedOrder.refunded_paise)} |{' '}
+                    <strong>Remaining:</strong> {formatINR(trackedOrder.refundable_paise)}
+                  </>
+                )}{' '}
+                | <strong>Placed:</strong> {formatIST(trackedOrder.created_at)}
               </p>
-              <ul>
-                {trackedOrder.items?.map((item, idx) => (
-                  <li key={idx}>
-                    {item.name} × {item.quantity} ({formatINR(item.unit_price_paise * item.quantity)})
-                  </li>
-                ))}
-              </ul>
 
-              {trackedOrder.status === 'PAID' && (
+              {canRefundOrder && refundableItems.length > 0 ? (
                 <form className="refund-form" onSubmit={handleRefund}>
-                  <h3>Request Instant Refund</h3>
+                  <div className="refund-items-header">
+                    <h3>Select Products to Refund</h3>
+                    {refundableItems.length > 1 && (
+                      <div className="refund-select-actions">
+                        <button type="button" className="link-btn" onClick={selectAllRefundable}>
+                          Select all
+                        </button>
+                        <button type="button" className="link-btn" onClick={() => setRefundSelection({})}>
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="refund-items-list">
+                    {trackedOrder.items?.map((item) => {
+                      const isRefundable = item.refundable_quantity > 0;
+                      const selectedQty = refundSelection[item.order_item_id] || 0;
+                      const isChecked = isRefundable && selectedQty > 0;
+                      return (
+                        <div
+                          key={item.order_item_id}
+                          className={`refund-item-row ${isChecked ? 'checked' : ''} ${
+                            !isRefundable ? 'already-refunded' : ''
+                          }`}
+                        >
+                          <label className="refund-item-label">
+                            <input
+                              type="checkbox"
+                              disabled={!isRefundable || busy}
+                              checked={isChecked}
+                              onChange={() => toggleRefundItem(item)}
+                            />
+                            <div className="refund-item-info">
+                              <strong>{item.name}</strong>
+                              <span className="refund-item-meta">
+                                {formatINR(item.unit_price_paise)} × {item.quantity} ordered
+                                {item.refunded_quantity > 0 && ` (${item.refunded_quantity} already refunded)`}
+                              </span>
+                            </div>
+                          </label>
+
+                          <div className="refund-item-right">
+                            {isChecked && item.refundable_quantity > 1 && (
+                              <label className="refund-qty-picker">
+                                <span>Qty:</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={item.refundable_quantity}
+                                  value={selectedQty}
+                                  onChange={(e) => updateRefundItemQty(item, e.target.value)}
+                                />
+                              </label>
+                            )}
+                            <strong className="refund-item-amount">
+                              {isChecked
+                                ? formatINR(selectedQty * item.unit_price_paise)
+                                : formatINR(item.quantity * item.unit_price_paise)}
+                            </strong>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="total-row">
+                    <span>Selected Refund Total:</span>
+                    <strong>{formatINR(selectedRefundPaise)}</strong>
+                  </div>
+
                   <label>
                     Reason
                     <input value={refundReason} onChange={(e) => setRefundReason(e.target.value)} required />
@@ -375,10 +518,52 @@ export default function App() {
                       onChange={(e) => setProofFile(e.target.files?.[0] || null)}
                     />
                   </label>
-                  <button type="submit" className="danger-btn" disabled={busy}>
-                    {busy ? 'Uploading & Refunding...' : `Refund ${formatINR(trackedOrder.total_paise)}`}
+                  <button
+                    type="submit"
+                    className="danger-btn"
+                    disabled={busy || selectedRefundItems.length === 0}
+                  >
+                    {busy
+                      ? 'Uploading & Refunding...'
+                      : selectedRefundItems.length === 0
+                        ? 'Select product(s) to refund'
+                        : `Refund ${formatINR(selectedRefundPaise)}`}
                   </button>
                 </form>
+              ) : (
+                <ul>
+                  {trackedOrder.items?.map((item, idx) => (
+                    <li key={item.order_item_id || idx}>
+                      {item.name} × {item.quantity} ({formatINR(item.unit_price_paise * item.quantity)})
+                      {item.refunded_quantity > 0 && ` — ${item.refunded_quantity} refunded`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {trackedOrder.refunds?.length > 0 && (
+                <div className="refund-history">
+                  <h3>Refund History</h3>
+                  {trackedOrder.refunds.map((ref) => (
+                    <div key={ref.id} className="refund-history-item">
+                      <div>
+                        <strong>{ref.razorpay_refund_id}</strong> — {formatINR(ref.amount_paise)} ({ref.status}) ·{' '}
+                        {formatIST(ref.created_at)}
+                      </div>
+                      <div className="refund-item-meta">Reason: {ref.reason}</div>
+                      {ref.items?.length > 0 && (
+                        <div className="refund-item-meta">
+                          Items: {ref.items.map((it) => `${it.name} × ${it.quantity}`).join(', ')}
+                        </div>
+                      )}
+                      {ref.evidence_url && (
+                        <a href={ref.evidence_url} target="_blank" rel="noreferrer">
+                          View proof photo
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}
