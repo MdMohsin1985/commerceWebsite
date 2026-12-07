@@ -52,6 +52,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [myOrders, setMyOrders] = useState([]);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [userMenuAlign, setUserMenuAlign] = useState('right');
   const userMenuRef = useRef(null);
 
   const isAdminUser = Boolean(
@@ -488,6 +489,18 @@ export default function App() {
     setTab(nextTab);
   };
 
+  const toggleUserMenu = () => {
+    setUserMenuOpen((prev) => {
+      const next = !prev;
+      if (next && userMenuRef.current) {
+        const rect = userMenuRef.current.getBoundingClientRect();
+        const shouldAlignLeft = rect.right < 210 && window.innerWidth - rect.left >= rect.right;
+        setUserMenuAlign(shouldAlignLeft ? 'left' : 'right');
+      }
+      return next;
+    });
+  };
+
   const openOrderInRefundTab = (orderNumber) => {
     setBanner(null);
     setUserMenuOpen(false);
@@ -565,7 +578,7 @@ export default function App() {
                 className={`user-menu-trigger ${userMenuOpen ? 'active' : ''}`}
                 aria-haspopup="menu"
                 aria-expanded={userMenuOpen}
-                onClick={() => setUserMenuOpen((prev) => !prev)}
+                onClick={toggleUserMenu}
               >
                 <span>Hi, {currentUser.name.split(' ')[0]}</span>
                 <svg
@@ -585,7 +598,10 @@ export default function App() {
               </button>
 
               {userMenuOpen && (
-                <div className="user-menu-dropdown" role="menu">
+                <div
+                  className={`user-menu-dropdown ${userMenuAlign === 'left' ? 'align-left' : ''}`}
+                  role="menu"
+                >
                   <button
                     type="button"
                     role="menuitem"

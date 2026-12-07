@@ -455,7 +455,8 @@ export default function AdminDashboard({
       {activeSection === 'products' && (
         <>
           <h3>Manage Products ({adminProducts.length})</h3>
-          <table>
+          <div className="table-scroll">
+            <table>
         <thead>
           <tr>
             <th>Order</th>
@@ -642,7 +643,8 @@ export default function AdminDashboard({
             );
           })}
         </tbody>
-          </table>
+            </table>
+          </div>
         </>
       )}
 
@@ -681,50 +683,52 @@ export default function AdminDashboard({
         </button>
       </form>
 
-      <table>
-        <thead>
-          <tr>
-            <th>Order #</th>
-            <th>Customer</th>
-            <th>Amount</th>
-            <th>Status</th>
-            <th>Created (IST)</th>
-            <th>Inspect</th>
-          </tr>
-        </thead>
-        <tbody>
-          {adminOrders.map((o) => (
-            <tr key={o.id}>
-              <td>{o.order_number}</td>
-              <td>
-                <div>{o.customer_name}</div>
-                <div className="refund-item-meta">{o.customer_phone}</div>
-              </td>
-              <td>
-                <div>{formatINR(o.total_paise)}</div>
-                {o.refunded_paise > 0 && (
-                  <div className="refund-item-meta">
-                    Refunded: {formatINR(o.refunded_paise)} ({o.refund_count})
-                  </div>
-                )}
-              </td>
-              <td>
-                <span className={`status ${o.status}`}>{o.status}</span>
-              </td>
-              <td>{formatIST(o.created_at)}</td>
-              <td>
-                <button
-                  type="button"
-                  className="small-btn"
-                  onClick={() => inspectOrder(o.order_number)}
-                >
-                  Details
-                </button>
-              </td>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Order #</th>
+              <th>Customer</th>
+              <th>Amount</th>
+              <th>Status</th>
+              <th>Created (IST)</th>
+              <th>Inspect</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {adminOrders.map((o) => (
+              <tr key={o.id}>
+                <td>{o.order_number}</td>
+                <td>
+                  <div>{o.customer_name}</div>
+                  <div className="refund-item-meta">{o.customer_phone}</div>
+                </td>
+                <td>
+                  <div>{formatINR(o.total_paise)}</div>
+                  {o.refunded_paise > 0 && (
+                    <div className="refund-item-meta">
+                      Refunded: {formatINR(o.refunded_paise)} ({o.refund_count})
+                    </div>
+                  )}
+                </td>
+                <td>
+                  <span className={`status ${o.status}`}>{o.status}</span>
+                </td>
+                <td>{formatIST(o.created_at)}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="small-btn"
+                    onClick={() => inspectOrder(o.order_number)}
+                  >
+                    Details
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
 
       {selectedOrder && (
         <div className="admin-subcard">
@@ -756,30 +760,32 @@ export default function AdminDashboard({
             <strong>Placed:</strong> {formatIST(selectedOrder.created_at)}
           </p>
 
-          <table>
-            <thead>
-              <tr>
-                <th>SKU</th>
-                <th>Item</th>
-                <th>Ordered</th>
-                <th>Refunded</th>
-                <th>Unit Price</th>
-                <th>Line Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {selectedOrder.items?.map((item) => (
-                <tr key={item.order_item_id}>
-                  <td>{item.sku}</td>
-                  <td>{item.name}</td>
-                  <td>{item.quantity}</td>
-                  <td>{item.refunded_quantity}</td>
-                  <td>{formatINR(item.unit_price_paise)}</td>
-                  <td>{formatINR(item.unit_price_paise * item.quantity)}</td>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>Item</th>
+                  <th>Ordered</th>
+                  <th>Refunded</th>
+                  <th>Unit Price</th>
+                  <th>Line Total</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {selectedOrder.items?.map((item) => (
+                  <tr key={item.order_item_id}>
+                    <td>{item.sku}</td>
+                    <td>{item.name}</td>
+                    <td>{item.quantity}</td>
+                    <td>{item.refunded_quantity}</td>
+                    <td>{formatINR(item.unit_price_paise)}</td>
+                    <td>{formatINR(item.unit_price_paise * item.quantity)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
 
           <div className="refund-history">
             <h4>Itemized Refund History ({selectedOrder.refunds?.length || 0})</h4>
