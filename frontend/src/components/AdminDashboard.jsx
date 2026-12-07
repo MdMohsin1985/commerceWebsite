@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { formatINR, formatIST } from '../utils/format.js';
 
 const EMPTY_NEW_PRODUCT = {
@@ -45,6 +45,8 @@ export default function AdminDashboard({
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState(null);
+  const selectedOrderRef = useRef(null);
+  const ordersTableScrollRef = useRef(null);
 
   const uploadImageToCloudinary = async (file) => {
     const formData = new FormData();
@@ -304,6 +306,10 @@ export default function AdminDashboard({
   };
 
   const inspectOrder = async (orderNumber) => {
+    if (selectedOrder?.order_number === orderNumber) {
+      setSelectedOrder(null);
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch(`${apiBase}/api/orders/${orderNumber}`);
@@ -316,6 +322,16 @@ export default function AdminDashboard({
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!selectedOrder) return;
+    if (ordersTableScrollRef.current && ordersTableScrollRef.current.scrollLeft > 0) {
+      ordersTableScrollRef.current.scrollTo({ left: 0, behavior: 'smooth' });
+    }
+    if (selectedOrderRef.current) {
+      selectedOrderRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [selectedOrder]);
 
   const selectSection = (section) => {
     setActiveSection(section);
@@ -683,7 +699,7 @@ export default function AdminDashboard({
         </button>
       </form>
 
-      <div className="table-scroll">
+      <div ref={ordersTableScrollRef} className="table-scroll">
         <table>
           <thead>
             <tr>
@@ -696,125 +712,147 @@ export default function AdminDashboard({
             </tr>
           </thead>
           <tbody>
-            {adminOrders.map((o) => (
-              <tr key={o.id}>
-                <td>{o.order_number}</td>
-                <td>
-                  <div>{o.customer_name}</div>
-                  <div className="refund-item-meta">{o.customer_phone}</div>
-                </td>
-                <td>
-                  <div>{formatINR(o.total_paise)}</div>
-                  {o.refunded_paise > 0 && (
-                    <div className="refund-item-meta">
-                      Refunded: {formatINR(o.refunded_paise)} ({o.refund_count})
-                    </div>
+            {adminOrders.map((o) => {
+              const isInspecting = selectedOrder?.order_number === o.order_number;
+              return (
+                <Fragment key={o.id}>
+                  <tr>
+                    <td>{o.order_number}</td>
+                    <td>
+                      <div>{o.customer_name}</div>
+                      <div className="refund-item-meta">{o.customer_phone}</div>
+                    </td>
+                    <td>
+                      <div>{formatINR(o.total_paise)}</div>
+                      {o.refunded_paise > 0 && (
+                        <div className="refund-item-meta">
+                          Refunded: {formatINR(o.refunded_paise)} ({o.refund_count})
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <span className={`status ${o.status}`}>{o.status}</span>
+                    </td>
+                    <td>{formatIST(o.created_at)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="small-btn"
+                        onClick={() => inspectOrder(o.order_number)}
+                      >
+                        {isInspecting ? 'Hide' : 'Details'}
+                      </button>
+                    </td>
+                  </tr>
+                  {isInspecting && (
+                    <tr className="inline-edit-row">
+                      <td colSpan={6}>
+                        <div ref={selectedOrderRef} className="admin-subcard inline-edit-card">
+                          <div className="admin-header">
+                            <h3>
+                              Order {selectedOrder.order_number}{' '}
+                              <span className={`status ${selectedOrder.status}`}>
+                                {selectedOrder.status}
+                              </span>
+                            </h3>
+                            <div className="admin-actions">
+                              {(selectedOrder.status === 'PAID' ||
+                                selectedOrder.status === 'PARTIALLY_REFUNDED') && (
+                                <button
+                                  type="button"
+                                  className="small-btn"
+                                  onClick={() => onOpenOrderInRefund(selectedOrder.order_number)}
+                                >
+                                  Issue / Manage Refund →
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="link-btn"
+                                onClick={() => setSelectedOrder(null)}
+                              >
+                                Close
+                              </button>
+                            </div>
+                          </div>
+
+                          <p>
+                            <strong>Customer:</strong> {selectedOrder.customer_name} (
+                            {selectedOrder.customer_phone}) | <strong>Total:</strong>{' '}
+                            {formatINR(selectedOrder.total_paise)} | <strong>Refunded:</strong>{' '}
+                            {formatINR(selectedOrder.refunded_paise || 0)} |{' '}
+                            <strong>Placed:</strong> {formatIST(selectedOrder.created_at)}
+                          </p>
+
+                          <div className="table-scroll">
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>SKU</th>
+                                  <th>Item</th>
+                                  <th>Ordered</th>
+                                  <th>Refunded</th>
+                                  <th>Unit Price</th>
+                                  <th>Line Total</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {selectedOrder.items?.map((item) => (
+                                  <tr key={item.order_item_id}>
+                                    <td>{item.sku}</td>
+                                    <td>{item.name}</td>
+                                    <td>{item.quantity}</td>
+                                    <td>{item.refunded_quantity}</td>
+                                    <td>{formatINR(item.unit_price_paise)}</td>
+                                    <td>{formatINR(item.unit_price_paise * item.quantity)}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div className="refund-history">
+                            <h4>Itemized Refund History ({selectedOrder.refunds?.length || 0})</h4>
+                            {selectedOrder.refunds?.length > 0 ? (
+                              selectedOrder.refunds.map((ref) => (
+                                <div key={ref.id} className="refund-history-item">
+                                  <div>
+                                    <strong>{ref.razorpay_refund_id}</strong> —{' '}
+                                    {formatINR(ref.amount_paise)} ({ref.status}) ·{' '}
+                                    {formatIST(ref.created_at)}
+                                  </div>
+                                  <div className="refund-item-meta">Reason: {ref.reason}</div>
+                                  {ref.items?.length > 0 && (
+                                    <div className="refund-item-meta">
+                                      Refunded Items:{' '}
+                                      {ref.items
+                                        .map((it) => `${it.name} × ${it.quantity}`)
+                                        .join(', ')}
+                                    </div>
+                                  )}
+                                  {ref.evidence_url && (
+                                    <a href={ref.evidence_url} target="_blank" rel="noreferrer">
+                                      View proof photo
+                                    </a>
+                                  )}
+                                </div>
+                              ))
+                            ) : (
+                              <p className="refund-item-meta">
+                                No refunds recorded for this order.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
                   )}
-                </td>
-                <td>
-                  <span className={`status ${o.status}`}>{o.status}</span>
-                </td>
-                <td>{formatIST(o.created_at)}</td>
-                <td>
-                  <button
-                    type="button"
-                    className="small-btn"
-                    onClick={() => inspectOrder(o.order_number)}
-                  >
-                    Details
-                  </button>
-                </td>
-              </tr>
-            ))}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
-
-      {selectedOrder && (
-        <div className="admin-subcard">
-          <div className="admin-header">
-            <h3>
-              Order {selectedOrder.order_number}{' '}
-              <span className={`status ${selectedOrder.status}`}>{selectedOrder.status}</span>
-            </h3>
-            <div className="admin-actions">
-              {(selectedOrder.status === 'PAID' || selectedOrder.status === 'PARTIALLY_REFUNDED') && (
-                <button
-                  type="button"
-                  className="small-btn"
-                  onClick={() => onOpenOrderInRefund(selectedOrder.order_number)}
-                >
-                  Issue / Manage Refund →
-                </button>
-              )}
-              <button type="button" className="link-btn" onClick={() => setSelectedOrder(null)}>
-                Close
-              </button>
-            </div>
-          </div>
-
-          <p>
-            <strong>Customer:</strong> {selectedOrder.customer_name} ({selectedOrder.customer_phone}) |{' '}
-            <strong>Total:</strong> {formatINR(selectedOrder.total_paise)} |{' '}
-            <strong>Refunded:</strong> {formatINR(selectedOrder.refunded_paise || 0)} |{' '}
-            <strong>Placed:</strong> {formatIST(selectedOrder.created_at)}
-          </p>
-
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>SKU</th>
-                  <th>Item</th>
-                  <th>Ordered</th>
-                  <th>Refunded</th>
-                  <th>Unit Price</th>
-                  <th>Line Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {selectedOrder.items?.map((item) => (
-                  <tr key={item.order_item_id}>
-                    <td>{item.sku}</td>
-                    <td>{item.name}</td>
-                    <td>{item.quantity}</td>
-                    <td>{item.refunded_quantity}</td>
-                    <td>{formatINR(item.unit_price_paise)}</td>
-                    <td>{formatINR(item.unit_price_paise * item.quantity)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="refund-history">
-            <h4>Itemized Refund History ({selectedOrder.refunds?.length || 0})</h4>
-            {selectedOrder.refunds?.length > 0 ? (
-              selectedOrder.refunds.map((ref) => (
-                <div key={ref.id} className="refund-history-item">
-                  <div>
-                    <strong>{ref.razorpay_refund_id}</strong> — {formatINR(ref.amount_paise)} ({ref.status}) ·{' '}
-                    {formatIST(ref.created_at)}
-                  </div>
-                  <div className="refund-item-meta">Reason: {ref.reason}</div>
-                  {ref.items?.length > 0 && (
-                    <div className="refund-item-meta">
-                      Refunded Items: {ref.items.map((it) => `${it.name} × ${it.quantity}`).join(', ')}
-                    </div>
-                  )}
-                  {ref.evidence_url && (
-                    <a href={ref.evidence_url} target="_blank" rel="noreferrer">
-                      View proof photo
-                    </a>
-                  )}
-                </div>
-              ))
-            ) : (
-              <p className="refund-item-meta">No refunds recorded for this order.</p>
-            )}
-          </div>
-        </div>
-      )}
         </>
       )}
     </section>
