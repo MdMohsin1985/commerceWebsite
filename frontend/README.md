@@ -58,6 +58,9 @@ Run from inside `frontend/`:
 # Start local development server with HMR (default: http://localhost:5173)
 npm run dev
 
+# Run unit tests (built-in Node test runner, tests/*.test.js)
+npm test
+
 # Run static code & React hook checks via oxlint
 npm run lint
 

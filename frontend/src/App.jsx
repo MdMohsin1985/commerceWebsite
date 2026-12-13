@@ -8,6 +8,8 @@ import {
 } from './components/AccountPages.jsx';
 import AdminDashboard from './components/AdminDashboard.jsx';
 import AuthPage from './components/AuthPage.jsx';
+import ProductDescription from './components/ProductDescription.jsx';
+import { filterAndSortProducts } from './utils/catalog.js';
 import { downloadOrderInvoice, formatINR, formatIST } from './utils/format.js';
 import './App.css';
 
@@ -527,18 +529,11 @@ export default function App() {
   };
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
-  const filteredProducts = products
-    .filter((p) => {
-      if (inStockOnly && p.stock_qty <= 0) return false;
-      if (normalizedSearch && !p.name.toLowerCase().includes(normalizedSearch)) return false;
-      return true;
-    })
-    .slice()
-    .sort((a, b) => {
-      if (priceSort === 'low-to-high') return a.price_paise - b.price_paise;
-      if (priceSort === 'high-to-low') return b.price_paise - a.price_paise;
-      return 0;
-    });
+  const filteredProducts = filterAndSortProducts(products, {
+    searchQuery,
+    priceSort,
+    inStockOnly,
+  });
 
   const hasActiveFilters = Boolean(normalizedSearch || priceSort !== 'default' || inStockOnly);
 
@@ -830,7 +825,7 @@ export default function App() {
                       <div className="card-body">
                         <span className="sku">{p.sku}</span>
                         <h3>{p.name}</h3>
-                        <p>{p.description}</p>
+                        <ProductDescription description={p.description} />
                         <div className="meta">
                           <strong>{formatINR(p.price_paise)}</strong>
                           <span className={soldOut ? 'out' : 'in'}>

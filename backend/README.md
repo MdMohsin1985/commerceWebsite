@@ -109,9 +109,15 @@ Run from inside `backend/`:
   node scripts/migrate-product-order.js
   ```
 
-### 4. Verify Connected Tools & Services
+### 4. Run Unit Tests & Verify Connected Services
 
-Run from inside `backend/` (note: several `test-*.js` scripts resolve `../.env` relative to the current working directory):
+Run unit tests (uses Node's built-in `node:test` runner — no live DB/network required):
+
+```bash
+npm test
+```
+
+Verify live service connectivity from inside `backend/` (note: several `test-*.js` scripts resolve `../.env` relative to the current working directory):
 
 ```bash
 # Service connectivity checks

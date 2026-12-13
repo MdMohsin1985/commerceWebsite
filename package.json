@@ -4,7 +4,8 @@
   "scripts": {
     "build": "npm --prefix backend run build",
     "start": "npm --prefix backend start",
-    "db:migrate": "npm --prefix backend run db:migrate"
+    "db:migrate": "npm --prefix backend run db:migrate",
+    "test": "npm --prefix backend test && npm --prefix frontend test"
   },
   "dependencies": {
     "@neon/config": "^1.14.14",

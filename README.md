@@ -210,9 +210,12 @@ curl http://localhost:5000/health
 npm --prefix frontend run dev
 ```
 
-### 6. Lint & Production Build Commands
+### 6. Unit Tests, Lint & Production Build Commands
 
 ```bash
+# Run all backend & frontend unit tests (built-in Node test runner)
+npm test
+
 # Lint & build frontend bundle (outputs to frontend/dist/)
 npm --prefix frontend run lint
 npm --prefix frontend run build

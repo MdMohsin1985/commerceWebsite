@@ -7,19 +7,13 @@ import { invalidateCatalogCache } from '../config/cache.js';
 import { razorpay } from '../config/razorpay.js';
 import { requireAdmin } from '../middleware/adminAuth.js';
 import { optionalAuth, requireAuth } from '../middleware/userAuth.js';
+import {
+  computeReturnWindow,
+  mergeOrderItems,
+  resolveRefundSelections,
+} from '../utils/orderHelpers.js';
 
 const router = express.Router();
-const RETURN_CANCEL_WINDOW_DAYS = 10;
-const RETURN_CANCEL_WINDOW_MS = RETURN_CANCEL_WINDOW_DAYS * 24 * 60 * 60 * 1000;
-
-function computeReturnWindow(createdAt) {
-  const ageMs = Math.max(0, Date.now() - new Date(createdAt).getTime());
-  return {
-    days_since_purchase: Math.floor(ageMs / (24 * 60 * 60 * 1000)),
-    within_return_window: ageMs <= RETURN_CANCEL_WINDOW_MS,
-    return_window_days: RETURN_CANCEL_WINDOW_DAYS,
-  };
-}
 
 async function fetchOrdersWithDetails(whereSql, params, limit = 25) {
   const { rows: orders } = await pool.query(
@@ -100,94 +94,6 @@ async function fetchOrdersWithDetails(whereSql, params, limit = 25) {
       ...computeReturnWindow(order.created_at),
     };
   });
-}
-
-function mergeOrderItems(items) {
-  const byProduct = new Map();
-  for (const raw of items) {
-    const productId = Number(raw.product_id);
-    const quantity = Number(raw.quantity);
-    if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(quantity) || quantity <= 0) {
-      return null;
-    }
-    byProduct.set(productId, (byProduct.get(productId) ?? 0) + quantity);
-  }
-  return Array.from(byProduct.entries())
-    .map(([product_id, quantity]) => ({ product_id, quantity }))
-    .sort((a, b) => a.product_id - b.product_id);
-}
-
-function resolveRefundSelections(requestedItems, orderItems) {
-  const byOrderItemId = new Map(orderItems.map((row) => [row.id, row]));
-  const byProductId = new Map(orderItems.map((row) => [row.product_id, row]));
-
-  if (requestedItems === undefined) {
-    const allRemaining = orderItems
-      .map((row) => ({
-        orderItem: row,
-        quantity: row.quantity - row.refunded_quantity,
-      }))
-      .filter((entry) => entry.quantity > 0);
-
-    if (allRemaining.length === 0) {
-      return { error: 'No refundable items remaining on this order', status: 400 };
-    }
-    return { selections: allRemaining };
-  }
-
-  if (!Array.isArray(requestedItems) || requestedItems.length === 0) {
-    return { error: 'Select at least one product to refund in items[]', status: 400 };
-  }
-
-  const aggregatedQtyByOrderItemId = new Map();
-
-  for (const entry of requestedItems) {
-    const hasOrderItemId = entry?.order_item_id !== undefined && entry?.order_item_id !== null;
-    const orderItem = hasOrderItemId
-      ? byOrderItemId.get(Number(entry.order_item_id))
-      : byProductId.get(Number(entry?.product_id));
-
-    if (!orderItem) {
-      return { error: 'One or more selected items do not belong to this order', status: 400 };
-    }
-
-    const remaining = orderItem.quantity - orderItem.refunded_quantity;
-    if (remaining <= 0) {
-      return {
-        error: `"${orderItem.name}" has already been fully refunded`,
-        status: 409,
-      };
-    }
-
-    const requestedQty =
-      entry?.quantity === undefined || entry?.quantity === null
-        ? remaining
-        : Number(entry.quantity);
-
-    if (!Number.isInteger(requestedQty) || requestedQty <= 0) {
-      return {
-        error: `Invalid refund quantity for "${orderItem.name}"`,
-        status: 400,
-      };
-    }
-
-    const nextTotal = (aggregatedQtyByOrderItemId.get(orderItem.id) ?? 0) + requestedQty;
-    if (nextTotal > remaining) {
-      return {
-        error: `Cannot refund ${nextTotal} of "${orderItem.name}" (only ${remaining} refundable remaining)`,
-        status: 409,
-      };
-    }
-
-    aggregatedQtyByOrderItemId.set(orderItem.id, nextTotal);
-  }
-
-  const selections = Array.from(aggregatedQtyByOrderItemId.entries()).map(([id, quantity]) => ({
-    orderItem: byOrderItemId.get(id),
-    quantity,
-  }));
-
-  return { selections };
 }
 
 // POST /api/orders/create — Concurrency-Safe Checkout
