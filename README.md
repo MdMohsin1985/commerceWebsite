@@ -10,6 +10,7 @@ It supports end-to-end online shopping—from catalog browsing, search, and filt
 
 - **[Backend Documentation](./backend/README.md)** — API architecture, libraries, database schema, `.env` configuration, verification tests, and setup commands.
 - **[Frontend Documentation](./frontend/README.md)** — UI stack, libraries, components, responsive layout features, `.env` configuration, and setup commands.
+- **[Android App Documentation](./frontend/android/README.md)** — Capacitor 9 native Android architecture, Razorpay & Downloads PDF bridges, SDK/tool setup, APK build commands, and device/emulator installation.
 
 ---
 

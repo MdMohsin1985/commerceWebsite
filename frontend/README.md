@@ -1,6 +1,6 @@
 # Frontend Web App — Tools, Libraries & Setup Guide
 
-The `frontend/` application is a responsive Single-Page Application (SPA) built with **React 19** and **Vite**. It delivers the customer storefront, Razorpay checkout, user account & order/refund portal, downloadable PDF invoices, and the role-restricted Admin Dashboard.
+The `frontend/` application is a responsive Single-Page Application (SPA) built with **React 19** and **Vite**, and also wraps the same UI as a native Android app via **Capacitor 9** (see **[Android App Documentation](./android/README.md)**). It delivers the customer storefront, Razorpay checkout, user account & order/refund portal, downloadable PDF invoices, and the role-restricted Admin Dashboard.
 
 ---
 

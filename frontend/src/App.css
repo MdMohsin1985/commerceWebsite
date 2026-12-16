@@ -288,3 +288,33 @@ th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--app-bor
 .purchase-confirm-card { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 14px; border-radius: 8px; margin-bottom: 16px; background: #e0f2fe; color: #0c4a6e; border: 1px solid #7dd3fc; }
 :root.dark .purchase-confirm-card { background: #0c4a6e; color: #e0f2fe; border-color: #38bdf8; }
 .invoice-btn { border-color: #2563eb; color: var(--app-link); }
+.android-proceed-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+}
+.android-proceed-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.85rem;
+  color: var(--app-muted);
+}
+.android-proceed-summary strong {
+  font-size: 1rem;
+  color: var(--app-text-strong);
+}
+.primary-btn.android-proceed-btn {
+  width: auto;
+  padding: 10px 18px;
+  white-space: nowrap;
+}

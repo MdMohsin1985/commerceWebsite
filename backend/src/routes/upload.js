@@ -17,13 +17,19 @@ cloudinary.config({
 
 const router = express.Router();
 
-// Store upload in RAM (max 5 MB, images only)
+const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|heic|heif)$/i;
+
+// Store upload in RAM (max 10 MB, images only)
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) return cb(null, true);
-    cb(new Error('Only image files are allowed'));
+    const isImageMime = typeof file.mimetype === 'string' && file.mimetype.startsWith('image/');
+    const isImageExt = IMAGE_EXT_REGEX.test(file.originalname || '');
+    if (isImageMime || isImageExt) return cb(null, true);
+    const err = new Error('Only image files are allowed');
+    err.status = 400;
+    cb(err);
   },
 });
 
@@ -34,7 +40,11 @@ router.post('/', upload.single('image'), async (req, res, next) => {
       return res.status(400).json({ error: 'No image file provided under field name "image"' });
     }
 
-    const base64DataUri = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
+    const mime =
+      req.file.mimetype && req.file.mimetype.startsWith('image/')
+        ? req.file.mimetype
+        : 'image/jpeg';
+    const base64DataUri = `data:${mime};base64,${req.file.buffer.toString('base64')}`;
 
     const result = await cloudinary.uploader.upload(base64DataUri, {
       folder: 'commerce-poc',
@@ -46,6 +56,7 @@ router.post('/', upload.single('image'), async (req, res, next) => {
       public_id: result.public_id,
     });
   } catch (err) {
+    err.status = err.http_code && err.http_code >= 400 && err.http_code < 500 ? err.http_code : 502;
     next(err);
   }
 });

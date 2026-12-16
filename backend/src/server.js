@@ -46,12 +46,31 @@ app.use('/api/auth', authRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/upload', uploadRoutes);
-// Centralized error handler (surfaces PostgreSQL CHECK errors cleanly)
+// Centralized error handler (surfaces Multer, HTTP, and PostgreSQL CHECK errors cleanly)
 app.use((err, req, res, next) => {
-  console.error('API Error:', err.message);
-  if (err.code === '23514') {
+  const detailMessage = err?.error?.description || err?.message || String(err);
+  console.error('API Error:', detailMessage);
+
+  if (err?.name === 'MulterError') {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'Uploaded image is too large (max 10 MB).' });
+    }
+    return res.status(400).json({ error: err.message || 'Invalid file upload' });
+  }
+
+  if (err?.code === '23514') {
     return res.status(400).json({ error: 'Database constraint violation', detail: err.constraint });
   }
+
+  const statusCode = err?.status || err?.statusCode;
+  if (Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500) {
+    return res.status(statusCode).json({ error: detailMessage });
+  }
+
+  if (statusCode === 502) {
+    return res.status(502).json({ error: detailMessage });
+  }
+
   res.status(500).json({ error: 'Internal server error' });
 });
 

@@ -413,8 +413,11 @@ export function OrdersView({
   const handleDownloadInvoice = async (orderNumber) => {
     setBusy(true);
     try {
-      await downloadOrderInvoice(apiBase, orderNumber);
-      setBanner({ type: 'success', text: `Downloaded invoice-${orderNumber}.pdf` });
+      const result = await downloadOrderInvoice(apiBase, orderNumber);
+      setBanner({
+        type: 'success',
+        text: `Downloaded ${result?.location || `invoice-${orderNumber}.pdf`}`,
+      });
     } catch (err) {
       setBanner({ type: 'error', text: err.message });
     } finally {

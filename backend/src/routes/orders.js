@@ -349,7 +349,11 @@ router.get('/', requireAdmin, async (req, res, next) => {
 
 // POST /api/orders/:orderNumber/refund — Process Full or Item-Level Partial Refund & Restore Stock
 router.post('/:orderNumber/refund', async (req, res, next) => {
-  const { reason = 'Customer requested refund', evidence_url = null, items } = req.body || {};
+  const { reason: rawReason, evidence_url = null, items } = req.body || {};
+  const reason =
+    typeof rawReason === 'string' && rawReason.trim()
+      ? rawReason.trim()
+      : 'Customer requested refund';
   const client = await pool.connect();
 
   try {
@@ -445,15 +449,28 @@ router.post('/:orderNumber/refund', async (req, res, next) => {
     if (payment.razorpay_payment_id.startsWith('pay_test_')) {
       razorpayRefundId = `rfnd_sim_${Date.now()}`;
     } else {
-      const rzpRefund = await razorpay.payments.refund(payment.razorpay_payment_id, {
-        amount: refundAmountPaise,
-        notes: {
-          order_number: order.order_number,
-          reason,
-          items: selections.map((s) => `${s.orderItem.product_id}x${s.quantity}`).join(','),
-        },
-      });
-      razorpayRefundId = rzpRefund.id;
+      try {
+        const rzpRefund = await razorpay.payments.refund(payment.razorpay_payment_id, {
+          amount: refundAmountPaise,
+          notes: {
+            order_number: String(order.order_number).slice(0, 255),
+            reason: reason.slice(0, 255),
+            items: selections
+              .map((s) => `${s.orderItem.product_id}x${s.quantity}`)
+              .join(',')
+              .slice(0, 255),
+          },
+        });
+        razorpayRefundId = rzpRefund.id;
+      } catch (rzpErr) {
+        await client.query('ROLLBACK');
+        const rzpMsg =
+          rzpErr?.error?.description || rzpErr?.message || 'Razorpay rejected the refund request';
+        console.error('Razorpay Refund Error:', rzpErr?.statusCode, rzpErr?.error || rzpErr);
+        const status =
+          rzpErr?.statusCode >= 400 && rzpErr?.statusCode < 500 ? rzpErr.statusCode : 502;
+        return res.status(status).json({ error: `Refund gateway error: ${rzpMsg}` });
+      }
     }
 
     // 5. Record refund, refund line items, update order_items, restore stock, and set order status

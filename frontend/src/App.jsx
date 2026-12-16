@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   AddressView,
   CartView,
@@ -11,6 +12,7 @@ import AuthPage from './components/AuthPage.jsx';
 import ProductDescription from './components/ProductDescription.jsx';
 import { filterAndSortProducts } from './utils/catalog.js';
 import { downloadOrderInvoice, formatINR, formatIST } from './utils/format.js';
+import { openDualModeCheckout } from './utils/razorpayCheckout.js';
 import './App.css';
 
 const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
@@ -56,6 +58,8 @@ export default function App() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [userMenuAlign, setUserMenuAlign] = useState('right');
   const userMenuRef = useRef(null);
+  const checkoutBoxRef = useRef(null);
+  const isAndroidApp = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 
   const isAdminUser = Boolean(
     currentUser &&
@@ -216,10 +220,16 @@ export default function App() {
     quantity,
   }));
 
+  const totalCartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+
   const cartTotalPaise = cartItems.reduce((sum, item) => {
     const prod = products.find((p) => p.id === item.product_id);
     return sum + (prod ? prod.price_paise * item.quantity : 0);
   }, 0);
+
+  const scrollToCheckout = () => {
+    checkoutBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   // Checkout -> Lock Stock -> Open Razorpay Modal -> Verify Signature
   const handleCheckout = async (e) => {
@@ -247,42 +257,51 @@ export default function App() {
 
       await loadProducts();
 
-      const options = {
-        key: data.razorpay.key_id,
-        amount: data.razorpay.amount,
+      await openDualModeCheckout({
+        keyId: data.razorpay.key_id,
+        amountPaise: data.razorpay.amount,
         currency: data.razorpay.currency,
+        razorpayOrderId: data.razorpay.order_id,
         name: '₹1 Commerce PoC',
         description: `Order ${data.order.order_number}`,
-        order_id: data.razorpay.order_id,
-        prefill: { name: customerName, contact: customerPhone },
-        handler: async (response) => {
-          const verifyRes = await fetch(`${API}/api/orders/verify-payment`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(response),
-          });
-          const verifyData = await verifyRes.json();
-          if (verifyRes.ok) {
-            setCart({});
-            setLastPurchasedOrder(verifyData.order_number);
-            setLookupOrderNum(data.order.order_number);
-            setBanner({
-              type: 'success',
-              text: `Payment captured! Order ${verifyData.order_number} is PAID & WhatsApp receipt triggered.`,
+        customerName,
+        customerPhone,
+        customerEmail: currentUser?.email || '',
+        onSuccess: async (response) => {
+          try {
+            const verifyRes = await fetch(`${API}/api/orders/verify-payment`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(response),
             });
-            if (currentUser) {
-              await refreshMyOrders();
-              setTab('orders');
+            const verifyData = await verifyRes.json();
+            if (verifyRes.ok) {
+              setCart({});
+              setLastPurchasedOrder(verifyData.order_number);
+              setLookupOrderNum(data.order.order_number);
+              setBanner({
+                type: 'success',
+                text: `Payment captured! Order ${verifyData.order_number} is PAID & WhatsApp receipt triggered.`,
+              });
+              if (currentUser) {
+                await refreshMyOrders();
+                setTab('orders');
+              } else {
+                fetchOrderDetails(data.order.order_number);
+                setTab('track');
+              }
             } else {
-              fetchOrderDetails(data.order.order_number);
-              setTab('track');
+              setBanner({ type: 'error', text: verifyData.error || 'Payment verification failed' });
             }
-          } else {
-            setBanner({ type: 'error', text: verifyData.error || 'Payment verification failed' });
+          } catch (verifyErr) {
+            setBanner({
+              type: 'error',
+              text: verifyErr.message || 'Payment verification failed',
+            });
           }
         },
-        modal: {
-          ondismiss: async () => {
+        onFailure: async () => {
+          try {
             const cancelRes = await fetch(`${API}/api/orders/${data.order.order_number}/cancel`, {
               method: 'POST',
             });
@@ -299,12 +318,14 @@ export default function App() {
                 text: `Checkout dismissed, but cancel API failed (HTTP ${cancelRes.status}).`,
               });
             }
-          },
+          } catch (cancelErr) {
+            setBanner({
+              type: 'error',
+              text: cancelErr.message || 'Failed to cancel checkout order.',
+            });
+          }
         },
-      };
-
-      const rzp = new window.Razorpay(options);
-      rzp.open();
+      });
     } catch (err) {
       setBanner({ type: 'error', text: err.message });
     } finally {
@@ -519,8 +540,11 @@ export default function App() {
   const handleDownloadInvoice = async (orderNumber) => {
     setBusy(true);
     try {
-      await downloadOrderInvoice(API, orderNumber);
-      setBanner({ type: 'success', text: `Downloaded invoice-${orderNumber}.pdf` });
+      const result = await downloadOrderInvoice(API, orderNumber);
+      setBanner({
+        type: 'success',
+        text: `Downloaded ${result?.location || `invoice-${orderNumber}.pdf`}`,
+      });
     } catch (err) {
       setBanner({ type: 'error', text: err.message });
     } finally {
@@ -551,7 +575,7 @@ export default function App() {
         </div>
         <nav className="tabs">
           <button className={tab === 'store' ? 'active' : ''} onClick={() => switchTab('store')}>
-            Storefront ({cartItems.reduce((a, b) => a + b.quantity, 0)})
+            Storefront ({totalCartCount})
           </button>
           {!currentUser && (
             <button className={tab === 'track' ? 'active' : ''} onClick={() => switchTab('track')}>
@@ -627,7 +651,7 @@ export default function App() {
                     className={tab === 'cart' ? 'active-item' : ''}
                     onClick={() => switchTab('cart')}
                   >
-                    Cart ({cartItems.reduce((a, b) => a + b.quantity, 0)})
+                    Cart ({totalCartCount})
                   </button>
                   <button
                     type="button"
@@ -853,9 +877,28 @@ export default function App() {
                 })}
               </section>
             )}
+
+            {isAndroidApp && (
+              <div className="android-proceed-bar">
+                <div className="android-proceed-summary">
+                  <span>
+                    {totalCartCount} {totalCartCount === 1 ? 'item' : 'items'}
+                  </span>
+                  <strong>{formatINR(cartTotalPaise)}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="primary-btn android-proceed-btn"
+                  disabled={totalCartCount === 0}
+                  onClick={scrollToCheckout}
+                >
+                  Proceed to Buy
+                </button>
+              </div>
+            )}
           </div>
 
-          <aside className="checkout-box">
+          <aside ref={checkoutBoxRef} className="checkout-box">
             <h2>Checkout</h2>
             <form onSubmit={handleCheckout}>
               <label>
